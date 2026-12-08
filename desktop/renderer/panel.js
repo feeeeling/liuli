@@ -308,7 +308,7 @@ $("remove-image").addEventListener("click", () => {
   $("image-preview").removeAttribute("src");
 });
 function clearSource() {
-  $("source").value = ""; $("remove-image").click(); fitContent(); capturedSource(false); resizeSource(); $("source").focus();
+  $("source").value = ""; $("remove-image").click(); fitContent(); capturedSource(false); resizeSource(); updateControls(); $("source").focus();
 }
 async function panelAction(action, value) {
   if (action === "mode") { if (!busy) setMode(value); }
@@ -360,23 +360,22 @@ api.onCommand(async (command) => {
     message(command.type, command.message);
     return;
   }
-  fitContent();
-  capturedSource(command.type !== "input");
-  resizeSource();
-  $("source").focus();
   if (command.type === "input") {
     if (busy || shared.taskRunning) return;
+    fitContent(); capturedSource(false);
     canContinueSession = false; resetConversation(); $("primary-result").textContent = ""; hasResult = false;
     setMode("translate"); $("source").value = ""; $("remove-image").click();
-    $("result-section").hidden = true; resizeSource(); updateControls(); return;
+    $("result-section").hidden = true; resizeSource(); updateControls(); $("source").focus(); return;
   }
   if (command.type === "history") {
     if (busy || shared.taskRunning) return;
+    fitContent(); capturedSource(true);
     canContinueSession = false; resetConversation(); setMode(command.entry.mode); $("source").value = command.entry.source;
     $("remove-image").click(); $("primary-result").textContent = command.entry.result;
-    hasResult = true; $("result-section").hidden = false; resizeSource(); renderFormula(true); updateControls(); return;
+    hasResult = true; $("result-section").hidden = false; resizeSource(); renderFormula(true); updateControls(); $("source").focus(); return;
   }
   if (command.type === "capture") {
+    fitContent(); capturedSource(true); resizeSource(); $("source").focus();
     await initialized;
     setMode(command.mode); $("source").value = command.text || "";
     setImage(command.image); resizeSource(); await run(); return;
@@ -387,6 +386,7 @@ api.onCommand(async (command) => {
     message("notice", "请先完成当前任务。");
     return;
   }
+  fitContent(); capturedSource(true); resizeSource(); $("source").focus();
   try {
     $("source").value = command.type === "selection" ? command.text : await api.clipboardText();
     resizeSource();

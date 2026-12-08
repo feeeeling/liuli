@@ -7,6 +7,7 @@ final class OverlayPanelController {
     private let state: AppState
     private var panel: OverlayPanel?
     private var hosting: NSHostingView<OverlayRoot>?
+    private var visibilityToken = 0
 
     init(state: AppState) {
         self.state = state
@@ -18,6 +19,7 @@ final class OverlayPanelController {
     }
 
     func show() {
+        visibilityToken += 1
         let panel = ensurePanel()
         let alreadyOpen = panel.isVisible && panel.alphaValue > 0.5
         if !alreadyOpen {
@@ -42,14 +44,17 @@ final class OverlayPanelController {
     }
 
     func hide() {
+        visibilityToken += 1
+        let token = visibilityToken
         guard let panel, panel.isVisible else { return }
         panel.minSize = NSSize(width: 320, height: 140)
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.16
             context.timingFunction = CAMediaTimingFunction(name: .easeIn)
             panel.animator().alphaValue = 0
-        } completionHandler: {
+        } completionHandler: { [weak self] in
             DispatchQueue.main.async {
+                guard let self, self.visibilityToken == token, !self.state.isPanelVisible else { return }
                 panel.orderOut(nil)
             }
         }
@@ -219,14 +224,19 @@ final class OverlayPanelController {
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
         var frame = panel.frame
         if let manual = state.panelManualSize {
-            frame.size = manual
+            frame.size = NSSize(
+                width: min(max(manual.width, 320), max(320, visible.width - 24)),
+                height: min(max(manual.height, 140), max(140, visible.height - 24))
+            )
         } else if frame.width < 100 {
             frame.size = NSSize(width: LiuliTheme.panelWidth, height: 180)
         }
         var origin = NSPoint(x: mouse.x + 18, y: mouse.y - frame.height - 12)
         origin.x = min(max(origin.x, visible.minX + 12), visible.maxX - frame.width - 12)
         origin.y = min(max(origin.y, visible.minY + 12), visible.maxY - frame.height - 12)
-        panel.setFrameOrigin(origin)
+        applyingSize = true
+        panel.setFrame(NSRect(origin: origin, size: frame.size), display: false)
+        applyingSize = false
     }
 }
 

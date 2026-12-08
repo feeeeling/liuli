@@ -3,7 +3,7 @@ const { spawn } = require("node:child_process");
 const { createInterface } = require("node:readline");
 const { ClipboardStore } = require("./clipboard-store.cjs");
 
-let store, child, available = false, enabled = Boolean(workerData.enabled), suspended = 0, closing = false, error = "";
+let store, child, starting, available = false, enabled = Boolean(workerData.enabled), suspended = 0, closing = false, error = "";
 let commandId = 0;
 const commands = new Map();
 const status = () => ({ enabled, recording: enabled && !suspended && available, available,
@@ -19,9 +19,10 @@ function native(op, value) {
   });
 }
 function startMonitor() {
-  return new Promise(resolve => {
+  if (starting) return starting;
+  starting = new Promise(resolve => {
     let settled = false;
-    const finish = () => { if (!settled) { settled = true; clearTimeout(startTimer); resolve(); } };
+    const finish = () => { if (!settled) { settled = true; clearTimeout(startTimer); starting = undefined; resolve(); } };
     const process = spawn(workerData.helper, [enabled && !suspended ? "1" : "0"], { windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
     child = process;
     const startTimer = setTimeout(() => { process.kill(); finish(); }, 8000);
@@ -51,6 +52,7 @@ function startMonitor() {
       }
     });
   });
+  return starting;
 }
 const initialized = (async () => {
   store = await new ClipboardStore(workerData.directory, Buffer.from(workerData.key), { limit: workerData.limit }).init();

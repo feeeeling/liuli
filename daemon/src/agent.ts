@@ -123,11 +123,13 @@ export class LiuliAgent {
 
   async start(): Promise<HealthResponse> {
     ensureHome();
-    this.runtime = await ModelRuntime.create();
-    this.catalog = new LiveModelCatalog(this.runtime);
+    if (!this.runtime) {
+      this.runtime = await ModelRuntime.create();
+      this.catalog = new LiveModelCatalog(this.runtime);
+    }
     const available = await this.runtime.getAvailable();
     this.model = pickModel(available, this.preferredModel, true);
-    if (this.model) {
+    if (this.model && !this.session) {
       await this.recreateSession();
     }
     return this.health();
@@ -209,17 +211,26 @@ export class LiuliAgent {
 
   async setModel(id: string): Promise<HealthResponse> {
     if (!this.runtime) throw new Error("daemon 尚未就绪");
-    this.preferredModel = id;
     const available = await this.runtime.getAvailable();
-    const next = pickModel(available, id, false);
+    const next = available.find(
+      (m) => m.id === id || modelKey(m) === id || m.name === id,
+    );
     if (!next) throw new Error(`找不到模型 ${id}`);
-    this.model = next;
-    if (this.session) {
-      await this.session.setModel(next);
-    } else {
-      await this.recreateSession();
-    }
-    return this.health();
+    const gate = this.running.then(async () => {
+      this.preferredModel = id;
+      this.model = next;
+      if (this.session) {
+        await this.session.setModel(next);
+      } else {
+        await this.recreateSession();
+      }
+      return this.health();
+    });
+    this.running = gate.then(
+      () => undefined,
+      () => undefined,
+    );
+    return gate;
   }
 
   async login(
@@ -227,11 +238,15 @@ export class LiuliAgent {
     type: AuthKind,
     handlers: LoginHandlers,
     apiKey?: string,
+    signal?: AbortSignal,
   ): Promise<void> {
     if (!this.runtime) throw new Error("daemon 尚未就绪");
+    if (signal?.aborted) throw new Error("Login cancelled");
     this.cancelLogin();
     const ac = new AbortController();
     this.loginAbort = ac;
+    const onExternalAbort = () => ac.abort();
+    signal?.addEventListener("abort", onExternalAbort, { once: true });
 
     try {
       const interaction = {
@@ -242,6 +257,9 @@ export class LiuliAgent {
         },
         prompt: async (prompt: AuthPrompt) => {
           console.log(`[liuli] login prompt ${prompt.type}: ${prompt.message}`);
+          if (ac.signal.aborted || prompt.signal?.aborted) {
+            throw new Error("Login cancelled");
+          }
           if (prompt.type === "select") {
             const browser = prompt.options?.find(
               (option) =>
@@ -271,11 +289,25 @@ export class LiuliAgent {
           };
           handlers.onPrompt(payload);
           return await new Promise<string>((resolve, reject) => {
-            this.promptWaiters.set(id, { resolve, reject });
+            const cleanup = () => {
+              ac.signal.removeEventListener("abort", abort);
+              prompt.signal?.removeEventListener("abort", abort);
+            };
             const abort = () => {
               this.promptWaiters.delete(id);
+              cleanup();
               reject(new Error("Login cancelled"));
             };
+            this.promptWaiters.set(id, {
+              resolve: (value) => {
+                cleanup();
+                resolve(value);
+              },
+              reject: (error) => {
+                cleanup();
+                reject(error);
+              },
+            });
             ac.signal.addEventListener("abort", abort, { once: true });
             prompt.signal?.addEventListener("abort", abort, { once: true });
           });
@@ -295,6 +327,7 @@ export class LiuliAgent {
         if (this.model) await this.recreateSession();
       }
     } finally {
+      signal?.removeEventListener("abort", onExternalAbort);
       if (this.loginAbort === ac) this.loginAbort = undefined;
     }
   }
@@ -307,18 +340,31 @@ export class LiuliAgent {
       this.model &&
       !available.some((m) => modelKey(m) === modelKey(this.model as RuntimeModel))
     ) {
-      this.model = pickModel(available, this.preferredModel, true);
-      if (this.model) {
-        await this.session?.setModel(this.model);
-      } else {
-        this.session?.dispose();
-        this.session = undefined;
-      }
+      await this.abort();
+      const gate = this.running.then(async () => {
+        this.model = pickModel(available, this.preferredModel, true);
+        if (this.model) {
+          await this.session?.setModel(this.model);
+        } else {
+          this.session?.dispose();
+          this.session = undefined;
+        }
+      });
+      this.running = gate.then(
+        () => undefined,
+        () => undefined,
+      );
+      await gate;
     }
   }
 
-  async run(task: TaskRequest, handlers: RunHandlers): Promise<string> {
-    const gate = this.running.then(() => this.runExclusive(task, handlers));
+  async run(
+    task: TaskRequest,
+    handlers: RunHandlers,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    if (signal?.aborted) throw new Error("已取消");
+    const gate = this.running.then(() => this.runExclusive(task, handlers, signal));
     this.running = gate.then(
       () => undefined,
       () => undefined,
@@ -329,11 +375,14 @@ export class LiuliAgent {
   private async runExclusive(
     task: TaskRequest,
     handlers: RunHandlers,
+    signal?: AbortSignal,
   ): Promise<string> {
+    if (signal?.aborted) throw new Error("已取消");
     if (!this.session || !this.model) {
       const started = await this.start();
       if (!started.ok) throw new Error(started.error ?? "daemon 启动失败");
     }
+    if (signal?.aborted) throw new Error("已取消");
 
     const session = this.session;
     if (!session) throw new Error("session 不可用");
@@ -347,6 +396,7 @@ export class LiuliAgent {
       (task.action === "explain" || task.action === "followup");
     if (!continuing) {
       session.agent.state.messages = [];
+      session.sessionManager.newSession();
     }
 
     this.wikiRoot = task.wikiRoot?.trim() ?? "";
@@ -355,14 +405,14 @@ export class LiuliAgent {
       (task.action === "explain" || task.action === "followup");
     session.setActiveToolsByName(useWiki ? ["wiki_search", "wiki_read"] : []);
 
-    const hasImage = Boolean(task.imageBase64) && !continuing;
+    const hasHistory = session.agent.state.messages.length > 0;
+    const hasImage = Boolean(task.imageBase64) && !hasHistory;
     if (hasImage && this.model && !isVision(this.model)) {
       throw new Error(
         `当前模型 ${modelKey(this.model)} 不支持图像，请在设置里换成带视觉的模型`,
       );
     }
 
-    const hasHistory = session.agent.state.messages.length > 0;
     if (
       (task.action === "explain" || task.action === "followup") &&
       !hasHistory &&
@@ -405,12 +455,19 @@ export class LiuliAgent {
     });
 
     let aborted = false;
-    this.abortCurrent = () => {
+    const abortThisTask = () => {
+      if (aborted) return;
       aborted = true;
       void session.abort();
     };
+    this.abortCurrent = abortThisTask;
+    signal?.addEventListener("abort", abortThisTask, { once: true });
 
     try {
+      if (signal?.aborted) {
+        aborted = true;
+        throw new Error("已取消");
+      }
       await session.prompt(prompt, {
         expandPromptTemplates: false,
         images: hasImage
@@ -428,8 +485,11 @@ export class LiuliAgent {
       if (aborted) throw new Error("已取消");
       return full;
     } finally {
+      signal?.removeEventListener("abort", abortThisTask);
       unsub();
-      this.abortCurrent = undefined;
+      if (this.abortCurrent === abortThisTask) {
+        this.abortCurrent = undefined;
+      }
     }
   }
 
@@ -441,6 +501,7 @@ export class LiuliAgent {
 
   private async recreateSession(): Promise<void> {
     this.session?.dispose();
+    this.session = undefined;
     if (!this.model) return;
     const cwd = ensureHome();
     const agentDir = getAgentDir();

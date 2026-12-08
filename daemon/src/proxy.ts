@@ -15,28 +15,54 @@ function alreadyConfigured(): boolean {
   );
 }
 
-function apply(url: string, reason: string): void {
+function normalizeProxyUrl(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return;
+  try {
+    const url = new URL(trimmed.includes("://") ? trimmed : `http://${trimmed}`);
+    if (!["http:", "https:"].includes(url.protocol) || !url.hostname) return;
+    return url.href.replace(/\/$/, "");
+  } catch {
+    return;
+  }
+}
+
+function apply(rawUrl: string, reason: string): boolean {
+  const url = normalizeProxyUrl(rawUrl);
+  if (!url) {
+    console.warn(`[liuli] 忽略无效代理地址 ${rawUrl} (${reason})`);
+    return false;
+  }
   process.env.HTTP_PROXY = url;
   process.env.HTTPS_PROXY = url;
   process.env.http_proxy = url;
   process.env.https_proxy = url;
   process.env.NO_PROXY = process.env.NO_PROXY || "127.0.0.1,localhost,::1";
   process.env.NODE_USE_ENV_PROXY = "1";
-  installDispatcher();
+  if (!installDispatcher()) return false;
   console.log(`[liuli] proxy ${url} (${reason})`);
+  return true;
 }
 
-function installDispatcher(): void {
-  setGlobalDispatcher(
-    new EnvHttpProxyAgent({
-      allowH2: false,
-      bodyTimeout: 300_000,
-      headersTimeout: 300_000,
-    }),
-  );
-  // OpenAI SDK uses global fetch. Node's builtin fetch has a separate undici
-  // copy, so the dispatcher only applies if we install the same implementation.
-  globalThis.fetch = undiciFetch as unknown as typeof fetch;
+function installDispatcher(): boolean {
+  try {
+    setGlobalDispatcher(
+      new EnvHttpProxyAgent({
+        allowH2: false,
+        bodyTimeout: 300_000,
+        headersTimeout: 300_000,
+      }),
+    );
+    // OpenAI SDK uses global fetch. Node's builtin fetch has a separate undici
+    // copy, so the dispatcher only applies if we install the same implementation.
+    globalThis.fetch = undiciFetch as unknown as typeof fetch;
+    return true;
+  } catch (error) {
+    console.warn(
+      `[liuli] 代理配置无效，已跳过代理：${error instanceof Error ? error.message : String(error)}`,
+    );
+    return false;
+  }
 }
 
 function canConnect(host: string, port: number, timeoutMs = 250): Promise<boolean> {
@@ -64,10 +90,14 @@ export async function applyProxy(): Promise<void> {
     return;
   }
   if (alreadyConfigured()) {
-    installDispatcher();
-    console.log(
-      `[liuli] proxy ${process.env.HTTPS_PROXY || process.env.HTTP_PROXY} (env)`,
-    );
+    if (installDispatcher()) {
+      const configured =
+        process.env.HTTPS_PROXY ||
+        process.env.HTTP_PROXY ||
+        process.env.https_proxy ||
+        process.env.http_proxy;
+      console.log(`[liuli] proxy ${configured} (env)`);
+    }
     return;
   }
 

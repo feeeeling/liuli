@@ -34,10 +34,13 @@ enum SelectionCapture {
     }
 
     private static func clipboardFallback() async -> String? {
+        let pasteboard = NSPasteboard.general
+        let before = pasteboard.changeCount
         let backup = PasteboardBackup()
         postCommandC()
         try? await Task.sleep(for: .milliseconds(90))
-        let text = NSPasteboard.general.string(forType: .string)
+        guard pasteboard.changeCount != before else { return nil }
+        let text = pasteboard.string(forType: .string)
         backup.restore()
         if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return text

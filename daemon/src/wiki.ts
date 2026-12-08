@@ -33,9 +33,23 @@ export interface WikiHit {
   snippet: string;
 }
 
+function isDirectory(target: string): boolean {
+  try {
+    return fs.statSync(target).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 function walkMarkdown(dir: string, acc: string[] = []): string[] {
-  if (!fs.existsSync(dir)) return acc;
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+  if (!isDirectory(dir)) return acc;
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return acc;
+  }
+  for (const entry of entries) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
       if (entry.name === ".git" || entry.name === "raw") continue;
@@ -61,9 +75,8 @@ function scoreText(haystack: string, query: string): number {
 
 export function searchWiki(root: string, query: string, limit = MAX_HITS): WikiHit[] {
   const base = path.resolve(expandHome(root));
-  const wikiDir = fs.existsSync(path.join(base, "wiki"))
-    ? path.join(base, "wiki")
-    : base;
+  const candidate = path.join(base, "wiki");
+  const wikiDir = isDirectory(candidate) ? candidate : base;
   const files = walkMarkdown(wikiDir);
   const hits: WikiHit[] = [];
   for (const file of files) {

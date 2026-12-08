@@ -106,11 +106,19 @@ final class HotKeyManager {
         state.onHotKeysChanged = { [weak self] in self?.reregister() }
 
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            if event.keyCode == 53, self?.state.isPanelVisible == true {
-                self?.state.hideIfAllowed()
-                return nil
+            guard let self, event.keyCode == 53,
+                  self.state.isPanelVisible,
+                  !self.state.isPinned,
+                  !self.state.isSelectingRegion,
+                  !self.state.clipboardHistory.isVisible
+            else {
+                return event
             }
-            return event
+            if let keyWindow = NSApp.keyWindow, !(keyWindow is OverlayPanel) {
+                return event
+            }
+            self.state.hideIfAllowed()
+            return nil
         }
         clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in
             self?.state.hideIfAllowed()

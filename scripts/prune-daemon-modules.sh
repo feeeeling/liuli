@@ -46,13 +46,12 @@ done < <(find "$NM" -type d -name '@esbuild')
 find "$NM" -type d \( \
     -name 'clipboard-linux-*' -o \
     -name 'clipboard-win32-*' -o \
-    -name 'clipboard-darwin-x64' -o \
     -name 'win32' -o \
     -name 'linux' \
   \) -prune -exec rm -rf {} + 2>/dev/null || true
 
 if [[ "$ARCH" == "arm64" ]]; then
-  find "$NM" -type d -name 'darwin-x64' -prune -exec rm -rf {} + 2>/dev/null || true
+  find "$NM" -type d \( -name 'darwin-x64' -o -name 'clipboard-darwin-x64' \) -prune -exec rm -rf {} + 2>/dev/null || true
 elif [[ "$ARCH" == "x86_64" ]]; then
-  find "$NM" -type d -name 'darwin-arm64' -prune -exec rm -rf {} + 2>/dev/null || true
+  find "$NM" -type d \( -name 'darwin-arm64' -o -name 'clipboard-darwin-arm64' \) -prune -exec rm -rf {} + 2>/dev/null || true
 fi

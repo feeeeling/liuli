@@ -23,6 +23,10 @@ export function windowsProxyUrl(settings: {
   try {
     const url = new URL(endpoint.includes("://") ? endpoint : `http://${endpoint}`);
     if (!["http:", "https:"].includes(url.protocol) || !url.hostname) return;
+    if (url.username || url.password) {
+      const auth = url.password ? `${url.username}:${url.password}` : url.username;
+      return `${url.protocol}//${auth}@${url.host}`;
+    }
     return url.origin;
   } catch {
     return;

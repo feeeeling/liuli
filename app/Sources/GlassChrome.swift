@@ -41,7 +41,8 @@ enum GlassChrome {
         glass.layer?.borderColor = CGColor.clear
         content.focusRingType = .none
         content.translatesAutoresizingMaskIntoConstraints = false
-        if let container = glass.contentView ?? content.superview {
+        let container = content.superview ?? glass
+        if container !== content {
             NSLayoutConstraint.activate([
                 content.leadingAnchor.constraint(equalTo: container.leadingAnchor),
                 content.trailingAnchor.constraint(equalTo: container.trailingAnchor),
@@ -75,6 +76,7 @@ enum GlassChrome {
 final class FrostedPlateView: NSVisualEffectView {
     private let tint = NSView()
     private let cornerRadius: CGFloat
+    private nonisolated(unsafe) var displayObserver: NSObjectProtocol?
 
     init(content: NSView, cornerRadius: CGFloat) {
         self.cornerRadius = cornerRadius
@@ -107,7 +109,7 @@ final class FrostedPlateView: NSVisualEffectView {
             content.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
         applyChrome()
-        _ = NSWorkspace.shared.notificationCenter.addObserver(
+        displayObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
             object: nil,
             queue: .main
@@ -115,6 +117,12 @@ final class FrostedPlateView: NSVisualEffectView {
             Task { @MainActor in
                 self?.applyChrome()
             }
+        }
+    }
+
+    deinit {
+        if let displayObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(displayObserver)
         }
     }
 

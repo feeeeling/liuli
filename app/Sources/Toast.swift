@@ -4,6 +4,7 @@ import SwiftUI
 @MainActor
 enum Toast {
     private static var panel: NSPanel?
+    private static var dismissTask: Task<Void, Never>?
 
     static func show(_ text: String) {
         hide()
@@ -30,13 +31,16 @@ enum Toast {
         }
         panel.orderFrontRegardless()
         self.panel = panel
-        Task {
+        dismissTask = Task {
             try? await Task.sleep(for: .seconds(2.2))
+            guard !Task.isCancelled else { return }
             hide()
         }
     }
 
     static func hide() {
+        dismissTask?.cancel()
+        dismissTask = nil
         panel?.orderOut(nil)
         panel = nil
     }

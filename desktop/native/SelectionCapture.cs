@@ -131,20 +131,22 @@ internal static class SelectionCapture
             foreach (string format in ClipboardRead(() => original.GetFormats(false))) {
                 // OLE bookkeeping contains process-local handles, not user data.
                 if (format == "DataObject" || format == "Ole Private Data") continue;
-                object value = ClipboardRead(() => original.GetData(format, false));
-                var stream = value as Stream;
-                if (stream != null) {
-                    var copy = new MemoryStream();
-                    long position = stream.CanSeek ? stream.Position : 0;
-                    if (stream.CanSeek) stream.Position = 0;
-                    stream.CopyTo(copy);
-                    if (stream.CanSeek) stream.Position = position;
-                    copy.Position = 0;
-                    value = copy;
-                } else if (value is System.Drawing.Image) {
-                    value = ((System.Drawing.Image)value).Clone();
-                }
-                if (value != null) backup.SetData(format, false, value);
+                try {
+                    object value = ClipboardRead(() => original.GetData(format, false));
+                    var stream = value as Stream;
+                    if (stream != null) {
+                        var copy = new MemoryStream();
+                        long position = stream.CanSeek ? stream.Position : 0;
+                        if (stream.CanSeek) stream.Position = 0;
+                        stream.CopyTo(copy);
+                        if (stream.CanSeek) stream.Position = position;
+                        copy.Position = 0;
+                        value = copy;
+                    } else if (value is System.Drawing.Image) {
+                        value = ((System.Drawing.Image)value).Clone();
+                    }
+                    if (value != null) backup.SetData(format, false, value);
+                } catch { continue; }
             }
         }
         uint before = GetClipboardSequenceNumber(), copied = before;
@@ -172,8 +174,10 @@ internal static class SelectionCapture
         } finally {
             // Preserve any newer copy made by the user or another application.
             if (copied != before && GetClipboardSequenceNumber() == copied) {
-                if (backup.GetFormats(false).Length == 0) Clipboard.Clear();
-                else Clipboard.SetDataObject(backup, true, 10, 50);
+                try {
+                    if (backup.GetFormats(false).Length == 0) Clipboard.Clear();
+                    else Clipboard.SetDataObject(backup, true, 10, 50);
+                } catch { }
             }
         }
     }

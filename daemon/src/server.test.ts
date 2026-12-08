@@ -49,6 +49,11 @@ test("HTTP health and task validation work on loopback", async () => {
       assert.equal(response.status, 400);
       assert.ok((await response.json()).error);
     }
+    for (const endpoint of ["/v1/model", "/v1/auth/logout", "/v1/auth/answer", "/v1/auth/login"]) {
+      const response = await fetch(`${url}${endpoint}`, { method: "POST", body: "not json" });
+      assert.equal(response.status, 400);
+      assert.ok((await response.json()).error);
+    }
   });
 });
 
@@ -95,6 +100,40 @@ test("disconnecting a streaming client aborts its model request", async () => {
       controller.abort();
       for (let i = 0; i < 50 && !aborted; i++) await delay(20);
       assert.equal(aborted, true, "a closed response must cancel generation");
+    } finally {
+      controller.abort();
+      release();
+    }
+  });
+});
+
+test("disconnecting a client aborts its per-request signal without calling global abort", async () => {
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  let globalAborted = false;
+  let signalAborted = false;
+  await withServer({
+    abort: async () => { globalAborted = true; },
+    run: async (_task: TaskRequest, handlers: RunHandlers, signal?: AbortSignal) => {
+      signal?.addEventListener("abort", () => {
+        signalAborted = true;
+        release();
+      }, { once: true });
+      handlers.onDelta("开始");
+      await pending;
+      return "结束";
+    },
+  }, async (url) => {
+    const controller = new AbortController();
+    try {
+      const response = await fetch(`${url}/v1/task`, {
+        method: "POST", body: taskBody, signal: controller.signal,
+      });
+      assert.equal((await response.body!.getReader().read()).done, false);
+      controller.abort();
+      for (let i = 0; i < 50 && !signalAborted; i++) await delay(20);
+      assert.equal(signalAborted, true, "per-request signal must abort");
+      assert.equal(globalAborted, false, "global abort must not be called when per-request signal is supported");
     } finally {
       controller.abort();
       release();

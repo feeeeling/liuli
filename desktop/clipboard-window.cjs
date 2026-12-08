@@ -88,7 +88,12 @@ class ClipboardWindow {
       if (payload.text || !payload.html && !payload.pngBase64) formats["text/plain"] = new Blob([payload.text || ""], { type: "text/plain" });
       if (payload.html) formats["text/html"] = new Blob([payload.html], { type: "text/html" });
       if (payload.pngBase64) formats["image/png"] = new Blob([Buffer.from(payload.pngBase64, "base64")], { type: "image/png" });
-      await clipboard.write([new ClipboardItem(formats)]);
+      await this.history.request("suspend", true).catch(() => {});
+      try {
+        await clipboard.write([new ClipboardItem(formats)]);
+      } finally {
+        await this.history.request("suspend", false).catch(() => {});
+      }
       await this.restore();
       await this.hide(false);
       return { copied: true };

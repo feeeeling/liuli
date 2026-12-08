@@ -70,3 +70,12 @@ private func text(_ value: String, html: String? = nil) -> ClipboardSnapshot {
     #expect(try await store.read(record.id)["public.png"] == png)
     #expect(try await store.add(text(String(repeating: "large", count: 2000))) == false)
 }
+@Test func pruneToleratesMissingRecordFile() async throws {
+    let (directory, _, store) = try await archive(limit: 2); defer { try? FileManager.default.removeItem(at: directory) }
+    try await store.add(text("first"))
+    try await store.add(text("second"))
+    let oldest = try #require(await store.query().records.last)
+    try FileManager.default.removeItem(at: directory.appendingPathComponent(oldest.id.uuidString).appendingPathExtension("bin"))
+    try await store.add(text("third"))
+    #expect(await store.query().records.map(\.preview) == ["third", "second"])
+}

@@ -1,4 +1,14 @@
 (function (root) {
+  function hasUnescaped(value, token) {
+    let index = value.indexOf(token);
+    while (index >= 0) {
+      let slashes = 0;
+      for (let i = index - 1; i >= 0 && value[i] === "\\"; i -= 1) slashes += 1;
+      if (slashes % 2 === 0) return true;
+      index = value.indexOf(token, index + token.length);
+    }
+    return false;
+  }
   function unwrapLatex(raw) {
     let value = raw.trim().replace(/^```[^\n]*\n([\s\S]*?)\n?```\s*$/, "$1").trim();
     let previous;
@@ -6,7 +16,9 @@
       previous = value;
       for (const [start, end] of [["$$", "$$"], ["\\[", "\\]"], ["\\(", "\\)"], ["$", "$"]])
         if (value.startsWith(start) && value.endsWith(end) && value.length >= start.length + end.length) {
-          value = value.slice(start.length, -end.length).trim(); break;
+          const inner = value.slice(start.length, -end.length);
+          if (hasUnescaped(inner, end)) continue;
+          value = inner.trim(); break;
         }
     } while (previous !== value);
     return value;

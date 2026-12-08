@@ -89,7 +89,12 @@ public actor ClipboardArchive {
         }
         if !removed.isEmpty {
             try saveIndex()
-            for id in removed { try FileManager.default.removeItem(at: recordURL(id)) }
+            for id in removed {
+                let url = recordURL(id)
+                if FileManager.default.fileExists(atPath: url.path) {
+                    try FileManager.default.removeItem(at: url)
+                }
+            }
         }
     }
     @discardableResult public func add(_ snapshot: ClipboardSnapshot) throws -> Bool {

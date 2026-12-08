@@ -47,11 +47,11 @@ function updateControls() {
     blocked ||
     !providers.find((item) => item.id === $("provider").value)?.configured;
 }
-function applyState(value) {
+function applyState(value, force = false) {
   activity = value;
   preferences = value.preferences;
   const key = JSON.stringify(preferences);
-  if (key !== preferencesKey) {
+  if (force || key !== preferencesKey) {
     $("theme").value = preferences.theme;
     $("default-target").value = preferences.targetLang;
     $("hide-on-blur").checked = preferences.hideOnBlur;
@@ -72,7 +72,7 @@ async function save(patch) {
     message("notice", "设置已保存。");
   } catch (error) {
     fail(error);
-    if (preferences) applyState({ ...activity, preferences });
+    if (preferences) applyState({ ...activity, preferences }, true);
   }
 }
 async function refreshModels() {

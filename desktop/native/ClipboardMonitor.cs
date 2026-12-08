@@ -85,11 +85,16 @@ internal static class ClipboardMonitor {
                     if (IsClipboardFormatAvailable(13)) {
                         var bytes = ReadBytes(13, 2 * 1024 * 1024 + 2);
                         if (bytes == null) { seen = sequence; return; }
-                        text = Encoding.Unicode.GetString(bytes).TrimEnd('\0');
+                        string decoded = Encoding.Unicode.GetString(bytes, 0, bytes.Length & ~1);
+                        int nul = decoded.IndexOf('\0');
+                        text = nul >= 0 ? decoded.Substring(0, nul) : decoded;
                     }
                     if (IsClipboardFormatAvailable(htmlFormat)) {
                         var bytes = ReadBytes(htmlFormat, 2 * 1024 * 1024);
-                        if (bytes != null) html = Encoding.UTF8.GetString(bytes).TrimEnd('\0');
+                        if (bytes != null) {
+                            int nul = Array.IndexOf(bytes, (byte)0);
+                            html = Encoding.UTF8.GetString(bytes, 0, nul >= 0 ? nul : bytes.Length);
+                        }
                     }
                     if (IsClipboardFormatAvailable(pngFormat)) png = ReadBytes(pngFormat, 8 * 1024 * 1024);
                     bitmap = IsClipboardFormatAvailable(2) || IsClipboardFormatAvailable(8) || IsClipboardFormatAvailable(17);

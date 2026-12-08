@@ -259,35 +259,67 @@ actor DaemonClient {
     ) async throws {
         var event = "message"
         var dataLines: [String] = []
-        for try await raw in bytes.lines {
-            try Task.checkCancellation()
-            let line = raw.trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
+
+        func takePending() -> (String, String)? {
+            guard !dataLines.isEmpty else {
+                event = "message"
+                return nil
+            }
+            let pending = dataLines.joined(separator: "\n")
+            dataLines.removeAll()
+            let currentEvent = event
+            event = "message"
+            return (currentEvent, pending)
+        }
+
+        func feedLine(_ line: String) -> (String, String)? {
             if line.hasPrefix("event:") {
-                if !dataLines.isEmpty {
-                    let pending = dataLines.joined(separator: "\n")
-                    dataLines.removeAll()
-                    if let json = sseJSONObject(pending) {
-                        try await handle(event, json)
-                    }
-                    event = "message"
-                }
+                let pending = dataLines.isEmpty ? nil : takePending()
                 event = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
+                return pending
             } else if line.hasPrefix("data:") {
                 dataLines.append(line.dropFirst(5).trimmingCharacters(in: .whitespaces))
+                return nil
             } else if line.isEmpty || line.allSatisfy(\.isWhitespace) {
-                let pending = dataLines.joined(separator: "\n")
-                dataLines.removeAll()
-                if let json = sseJSONObject(pending) {
-                    try await handle(event, json)
+                return takePending()
+            }
+            return nil
+        }
+
+        var lineBytes: [UInt8] = []
+        lineBytes.reserveCapacity(256)
+        for try await byte in bytes {
+            try Task.checkCancellation()
+            if byte == 0x0A {
+                if lineBytes.last == 0x0D {
+                    lineBytes.removeLast()
                 }
-                event = "message"
+                let line = String(decoding: lineBytes, as: UTF8.self)
+                lineBytes.removeAll(keepingCapacity: true)
+                if let (eventName, pending) = feedLine(line),
+                   let json = sseJSONObject(pending)
+                {
+                    try await handle(eventName, json)
+                }
+            } else {
+                lineBytes.append(byte)
             }
         }
-        if !dataLines.isEmpty {
-            let pending = dataLines.joined(separator: "\n")
-            if let json = sseJSONObject(pending) {
-                try await handle(event, json)
+        if !lineBytes.isEmpty {
+            if lineBytes.last == 0x0D {
+                lineBytes.removeLast()
             }
+            let line = String(decoding: lineBytes, as: UTF8.self)
+            if let (eventName, pending) = feedLine(line),
+               let json = sseJSONObject(pending)
+            {
+                try await handle(eventName, json)
+            }
+        }
+        if let (eventName, pending) = takePending(),
+           let json = sseJSONObject(pending)
+        {
+            try await handle(eventName, json)
         }
     }
 }

@@ -7,6 +7,7 @@ test("Windows static proxies accept host:port and explicit HTTP(S) URLs", () => 
     ["127.0.0.1:8888", "http://127.0.0.1:8888"],
     [" http://proxy.example:8080 ", "http://proxy.example:8080"],
     ["https://proxy.example:8443", "https://proxy.example:8443"],
+    ["http://user:pass@proxy.example:8080", "http://user:pass@proxy.example:8080"],
     ["[::1]:7890", "http://[::1]:7890"],
   ]) {
     assert.equal(windowsProxyUrl({ ProxyEnable: 1, ProxyServer: setting }), expected);

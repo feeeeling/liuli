@@ -15,8 +15,21 @@ async function recognize(image, { packaged = false, resourcesPath } = {}) {
     await fs.writeFile(file, image.toPNG());
     const script = packaged ? path.join(resourcesPath, "ocr.ps1") : path.join(__dirname, "native", "ocr.ps1");
     const powershell = path.join(process.env.WINDIR || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-    const { stdout } = await promisify(execFile)(powershell, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-ImagePath", file],
-      { windowsHide: true, timeout: 20_000, encoding: "utf8", maxBuffer: 2 * 1024 * 1024 });
+    let stdout;
+    try {
+      ({ stdout } = await promisify(execFile)(powershell, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-ImagePath", file],
+        { windowsHide: true, timeout: 20_000, encoding: "utf8", maxBuffer: 2 * 1024 * 1024 }));
+    } catch (error) {
+      if (typeof error?.stdout === "string" && error.stdout.trim()) {
+        try {
+          const parsed = JSON.parse(error.stdout.replace(/^\uFEFF/, ""));
+          if (parsed?.error) throw new Error(parsed.error);
+        } catch (inner) {
+          if (inner instanceof Error && !(inner instanceof SyntaxError)) throw inner;
+        }
+      }
+      throw error;
+    }
     const result = JSON.parse(stdout.replace(/^\uFEFF/, ""));
     if (result.error) throw new Error(result.error);
     return result.text || "";

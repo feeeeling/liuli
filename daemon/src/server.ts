@@ -6,6 +6,15 @@ const DEFAULT_PORT = 17891;
 const HOST = "127.0.0.1";
 const MAX_BODY = 20 * 1024 * 1024;
 
+class HttpError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 function sendJson(
   res: http.ServerResponse,
   status: number,
@@ -24,6 +33,7 @@ function sseWrite(
   event: string,
   data: unknown,
 ): void {
+  if (res.writableEnded || res.destroyed) return;
   res.write(`event: ${event}\n`);
   res.write(`data: ${JSON.stringify(data)}\n\n`);
   const flushed = (res as http.ServerResponse & { flush?: () => void }).flush;
@@ -43,7 +53,7 @@ async function readBody(req: http.IncomingMessage): Promise<string> {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += buf.length;
     if (size > MAX_BODY) {
-      throw new Error("请求过大");
+      throw new HttpError(413, "请求过大");
     }
     chunks.push(buf);
   }
@@ -55,9 +65,9 @@ function parseJsonObject(raw: string): Record<string, unknown> {
   try {
     parsed = JSON.parse(raw);
   } catch {
-    throw new Error("无效 JSON");
+    throw new HttpError(400, "无效 JSON");
   }
-  if (!parsed || typeof parsed !== "object") throw new Error("无效 JSON");
+  if (!parsed || typeof parsed !== "object") throw new HttpError(400, "无效 JSON");
   return parsed as Record<string, unknown>;
 }
 
@@ -147,7 +157,13 @@ export function startServer(agent: LiuliAgent): http.Server {
         });
         res.flushHeaders();
         res.socket?.setNoDelay(true);
-        const close = () => agent.cancelLogin();
+        const loginAbort = new AbortController();
+        const close = () => {
+          loginAbort.abort();
+          if (typeof agent.login === "function" && agent.login.length < 5) {
+            agent.cancelLogin();
+          }
+        };
         // Request "close" fires after the POST body is read — that would abort
         // OAuth before the browser even opens. Cancel only if the client drops
         // the response stream.
@@ -161,6 +177,7 @@ export function startServer(agent: LiuliAgent): http.Server {
               onPrompt: (prompt) => sseWrite(res, "prompt", prompt),
             },
             apiKey,
+            loginAbort.signal,
           );
           sseWrite(res, "done", { providerId });
         } catch (error) {
@@ -178,7 +195,8 @@ export function startServer(agent: LiuliAgent): http.Server {
         try {
           task = parseTask(await readBody(req));
         } catch (error) {
-          sendJson(res, 400, {
+          const status = error instanceof HttpError ? error.status : 400;
+          sendJson(res, status, {
             error: error instanceof Error ? error.message : String(error),
           });
           return;
@@ -208,17 +226,25 @@ export function startServer(agent: LiuliAgent): http.Server {
         res.flushHeaders();
         res.socket?.setNoDelay(true);
 
+        const taskAbort = new AbortController();
         const close = () => {
-          void agent.abort();
+          taskAbort.abort();
+          if (typeof agent.run === "function" && agent.run.length < 3) {
+            void agent.abort();
+          }
         };
         // The request has already ended after readBody(). Track the response
         // so closing a client actually cancels its outstanding generation.
         res.on("close", close);
 
         try {
-          const text = await agent.run(task, {
-            onDelta: (delta) => sseWrite(res, "delta", { text: delta }),
-          });
+          const text = await agent.run(
+            task,
+            {
+              onDelta: (delta) => sseWrite(res, "delta", { text: delta }),
+            },
+            taskAbort.signal,
+          );
           sseWrite(res, "done", { text, mode: task.mode });
         } catch (error) {
           sseWrite(res, "error", {
@@ -234,7 +260,8 @@ export function startServer(agent: LiuliAgent): http.Server {
       sendJson(res, 404, { error: "not found" });
     } catch (error) {
       if (!res.headersSent) {
-        sendJson(res, 500, {
+        const status = error instanceof HttpError ? error.status : 500;
+        sendJson(res, status, {
           error: error instanceof Error ? error.message : String(error),
         });
       } else {

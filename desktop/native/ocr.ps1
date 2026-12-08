@@ -33,5 +33,5 @@ try {
   }
   $lines = @($result.Lines | ForEach-Object { $_.Text })
   @{ text = ($lines -join "`n") } | ConvertTo-Json -Compress
-} catch { @{ error = $_.Exception.Message } | ConvertTo-Json -Compress; exit 1 }
+} catch { @{ error = $_.Exception.Message } | ConvertTo-Json -Compress }
 finally { if ($bitmap) { $bitmap.Dispose() }; if ($stream) { $stream.Dispose() } }

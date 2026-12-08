@@ -516,9 +516,14 @@ function registerIPC() {
   handle("clipboard-use", id => clipboardUI.use(id), ["clipboard"]);
   handle("clipboard-remove", id => clipboardHistory.request("remove", id), ["clipboard"]);
   handle("clipboard-clear", () => clipboardHistory.request("clear"), ["clipboard", "settings"]);
+  const queuePreferences = (patch) => {
+    const pending = preferenceWrites.then(() => savePreferences(patch));
+    preferenceWrites = pending.catch(() => {});
+    return pending;
+  };
   handle("clipboard-recording", enabled => {
     if (typeof enabled !== "boolean") throw new Error("无效记录设置。");
-    return savePreferences({ clipboardEnabled: enabled });
+    return queuePreferences({ clipboardEnabled: enabled });
   }, ["clipboard", "settings"]);
   handle("capture", action => { if (!["screenshot", "ocr", "latex", "silent"].includes(action)) throw new Error("无效截图操作。"); return screenshotAction(action); });
   handle("history", () => history);
@@ -527,15 +532,13 @@ function registerIPC() {
     if (entry) show({ type: "history", entry });
   }, ["settings", "panel"]);
   handle("history-clear", async () => {
-    history = []; await historyWrites;
-    await fs.writeFile(path.join(app.getPath("userData"), "history.json"), "[]");
+    history = [];
+    const pending = historyWrites.then(() => fs.writeFile(path.join(app.getPath("userData"), "history.json"), "[]"));
+    historyWrites = pending.catch(() => {});
+    await pending;
     broadcast("history", history);
   }, ["settings"]);
-  handle("preferences", (patch) => {
-    const pending = preferenceWrites.then(() => savePreferences(patch));
-    preferenceWrites = pending.catch(() => {});
-    return pending;
-  }, ["settings"]);
+  handle("preferences", (patch) => queuePreferences(patch), ["settings"]);
   handle("show-settings", (section) => showSettings(section), ["panel", "settings", "clipboard"]);
   handle("show-panel", () => show({ type: "input" }));
   handle("hide-panel", () => window.hide(), ["panel"]);
