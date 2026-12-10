@@ -45,10 +45,22 @@ ensure_pi() {
 
 install_app() {
   local app_src="$1"
+  local had_existing=0
+  [[ -d "$DEST/Liuli.app" ]] && had_existing=1
+  osascript -e 'tell application id "app.liuli.desktop" to quit' >/dev/null 2>&1 || true
+  pkill -x Liuli >/dev/null 2>&1 || true
+  sleep 0.3
   mkdir -p "$DEST"
   rm -rf "$DEST/Liuli.app"
-  cp -R "$app_src" "$DEST/Liuli.app"
+  ditto "$app_src" "$DEST/Liuli.app"
   xattr -dr com.apple.quarantine "$DEST/Liuli.app" 2>/dev/null || true
+  if codesign -dv "$DEST/Liuli.app" 2>&1 | grep -q 'Signature=adhoc'; then
+    /usr/bin/tccutil reset Accessibility app.liuli.desktop >/dev/null 2>&1 || true
+    /usr/bin/tccutil reset ScreenCapture app.liuli.desktop >/dev/null 2>&1 || true
+    if [[ "$had_existing" == "1" ]]; then
+      echo "已清除旧版本残留的权限记录，启动后请重新勾选辅助功能与屏幕录制。"
+    fi
+  fi
   echo "已安装到 $DEST/Liuli.app"
 }
 

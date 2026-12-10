@@ -453,11 +453,25 @@ struct OverlayView: View {
     }
 
     private func errorBanner(_ error: String) -> some View {
-        Text(error)
-            .font(LiuliTheme.captionFont)
-            .foregroundStyle(.red.opacity(0.9))
-            .textSelection(.enabled)
-            .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 6) {
+            Text(error)
+                .font(LiuliTheme.captionFont)
+                .foregroundStyle(.red.opacity(0.9))
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            if state.showAccessibilityRecovery && !state.accessibilityTrusted {
+                HStack(spacing: 8) {
+                    Button("重置并重新申请") {
+                        state.resetAndPromptAccessibility()
+                    }
+                    .controlSize(.small)
+                    Button("打开辅助功能设置…") {
+                        Permissions.openAccessibilitySettings()
+                    }
+                    .controlSize(.small)
+                }
+            }
+        }
     }
 
     private var header: some View {

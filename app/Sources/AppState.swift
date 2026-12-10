@@ -36,6 +36,7 @@ final class AppState {
     var isSelectingRegion = false
     var accessibilityTrusted = false
     var screenRecordingTrusted = false
+    var showAccessibilityRecovery = false
     var panelManualSize: CGSize?
     var panelLiveResizing = false
     var followUpOpen = false
@@ -104,6 +105,19 @@ final class AppState {
     func refreshPermissions() {
         accessibilityTrusted = Permissions.accessibilityTrusted
         screenRecordingTrusted = Permissions.screenRecordingTrusted
+        if accessibilityTrusted {
+            showAccessibilityRecovery = false
+        }
+    }
+
+    func resetAndPromptAccessibility() {
+        Permissions.resetAndPromptAccessibility()
+        refreshPermissions()
+    }
+
+    func resetAndOpenScreenRecording() {
+        Permissions.resetAndOpenScreenRecording()
+        refreshPermissions()
     }
 
     func relaunch() {
@@ -177,6 +191,7 @@ final class AppState {
         sourceText = ""
         resultText = ""
         lastError = nil
+        showAccessibilityRecovery = false
         resetFollowUp()
         captureReadingSnapshot()
         needsKeyWindow = true
@@ -230,6 +245,7 @@ final class AppState {
         sourceText = entry.source
         resultText = entry.result
         lastError = nil
+        showAccessibilityRecovery = false
         screenshot = nil
         resetFollowUp()
         showPanel()
@@ -539,21 +555,25 @@ final class AppState {
             sourceText = text
             resultText = ""
             lastError = nil
+            showAccessibilityRecovery = false
             showPanel()
             await runCurrentTask()
         case .accessibilityDenied:
             sourceText = ""
             resultText = ""
-            lastError = "需要「辅助功能」权限才能直接读取选中文字。请在系统设置 → 隐私与安全性 → 辅助功能中允许琉璃（若更新后已勾选，请先取消再重新开启并重启琉璃）。"
+            showAccessibilityRecovery = true
+            lastError = "当前应用未获得「辅助功能」权限。若系统设置里已显示开启（通常是更新版本或路径变更导致旧签名残留，仅开关一次不会生效），请点击下方「重置并重新申请」，或在系统设置里选中「琉璃」点「-」删除后重新添加。"
             showPanel()
         case .passwordField:
             sourceText = ""
             resultText = ""
+            showAccessibilityRecovery = false
             lastError = "不能读取密码输入框。"
             showPanel()
         case .empty:
             sourceText = ""
             resultText = ""
+            showAccessibilityRecovery = false
             lastError = "没有读取到选中文字。请先用光标选中文字后再按快捷键。"
             showPanel()
         }
@@ -570,6 +590,7 @@ final class AppState {
         sourceText = mode == .latex ? "" : VisionOCR.recognize(image)
         resultText = ""
         lastError = nil
+        showAccessibilityRecovery = false
         showPanel()
         await runCurrentTask()
     }

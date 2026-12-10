@@ -114,6 +114,9 @@ struct MenuBarContent: View {
             Button("剪贴板历史") { state.showClipboardHistory() }
             Divider()
             Button("打开辅助功能设置…") { Permissions.openAccessibilitySettings() }
+            if !state.accessibilityTrusted {
+                Button("重置并重新申请辅助功能") { state.resetAndPromptAccessibility() }
+            }
             Button("打开屏幕录制设置…") { Permissions.openScreenRecordingSettings() }
             Button("重启守护进程") {
                 Task {

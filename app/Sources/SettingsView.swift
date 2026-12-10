@@ -373,18 +373,37 @@ private struct PrivacySettingsTab: View {
                     Text(state.accessibilityTrusted ? "已授权" : "未授权")
                         .foregroundStyle(state.accessibilityTrusted ? .green : .orange)
                 }
-                Button("打开辅助功能设置…", action: Permissions.openAccessibilitySettings)
+                HStack {
+                    Button("打开辅助功能设置…", action: Permissions.openAccessibilitySettings)
+                    if !state.accessibilityTrusted {
+                        Button("重置并重新申请") {
+                            state.resetAndPromptAccessibility()
+                        }
+                    }
+                }
                 LabeledContent("屏幕录制") {
                     Text(state.screenRecordingTrusted ? "已授权" : "未授权（授权后需重启）")
                         .foregroundStyle(state.screenRecordingTrusted ? .green : .orange)
                 }
-                Button("打开屏幕录制设置…", action: Permissions.openScreenRecordingSettings)
+                HStack {
+                    Button("打开屏幕录制设置…", action: Permissions.openScreenRecordingSettings)
+                    if !state.screenRecordingTrusted {
+                        Button("重置并重新申请") {
+                            state.resetAndOpenScreenRecording()
+                        }
+                    }
+                }
                 Button("重启琉璃使权限生效") {
                     state.relaunch()
                 }
             }
             Section("说明") {
-                Text("请授权「琉璃」，路径为 dist/Liuli.app。屏幕录制打开后必须重启才会生效。")
+                Text("当前运行路径：\(Permissions.bundlePath)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("更新版本或移动应用位置后，若系统设置中仍显示已开启但此处仍为「未授权」，说明系统缓存了旧版本签名（仅切换开关无法更新）。点上方「重置并重新申请」，或在系统设置里选中「琉璃」点「-」删除后重新添加即可。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -401,6 +420,12 @@ private struct PrivacySettingsTab: View {
         .onAppear { state.refreshPermissions() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             state.refreshPermissions()
+        }
+        .task {
+            while !Task.isCancelled {
+                state.refreshPermissions()
+                try? await Task.sleep(for: .seconds(1))
+            }
         }
     }
 }
