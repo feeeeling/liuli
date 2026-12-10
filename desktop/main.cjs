@@ -79,7 +79,7 @@ function applyPanelShape(force = false) {
   if (!window || window.isDestroyed()) return;
   const { width, height } = window.getBounds();
   const key = `${width}:${height}:${screen.getDisplayMatching(window.getBounds()).scaleFactor}`;
-  if (!force && panelShapeKey === key) return;
+  if (force !== true && panelShapeKey === key) return;
   panelShapeKey = key;
   window.setShape(roundedRegion(width, height));
   windowChrome?.round(window);
@@ -870,7 +870,7 @@ else {
           applyPanelShape();
         }, 100);
       });
-      window.on("resize", applyPanelShape);
+      window.on("resize", () => applyPanelShape());
       // Windows can take the outermost pixels before Chromium receives a
       // pointer event. Treat that native sizing loop as the same gesture.
       window.on("will-resize", (event, requested, details) => {
