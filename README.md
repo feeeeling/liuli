@@ -1,33 +1,78 @@
+<div align="center">
+
+<img src="docs/assets/icon.png" width="108" alt="琉璃 Liuli 图标" />
+
 # 琉璃 Liuli
 
-<p align="center"><img src="docs/assets/icon.png" width="128" alt="琉璃"></p>
+**轻量、原生的 macOS / Windows 桌面 AI 翻译、OCR、公式识别与加密剪贴板面板**
 
-macOS / Windows 桌面翻译面板。macOS 使用 SwiftUI + AppKit 原生界面，交互接近 [Bob](https://github.com/ripperhe/Bob)；Windows 使用 Electron 桌面界面。支持文本翻译、截图 OCR / 图译、公式转 LaTeX、解释与追问。
+[![Release](https://img.shields.io/github/v/release/feeeeling/liuli?style=flat-square&color=0ea5e9&label=Release)](https://github.com/feeeeling/liuli/releases/latest)
+[![macOS CI](https://img.shields.io/github/actions/workflow/status/feeeeling/liuli/mac-ci.yml?branch=main&style=flat-square&label=macOS)](https://github.com/feeeeling/liuli/actions/workflows/mac-ci.yml)
+[![Windows CI](https://img.shields.io/github/actions/workflow/status/feeeeling/liuli/desktop-ci.yml?branch=main&style=flat-square&label=Windows)](https://github.com/feeeeling/liuli/actions/workflows/desktop-ci.yml)
+![Platform](https://img.shields.io/badge/Platform-macOS%2015%2B%20%7C%20Windows%2011%20x64-64748b?style=flat-square)
+[![License](https://img.shields.io/github/license/feeeeling/liuli?style=flat-square&color=10b981)](LICENSE)
 
-底层是随 App 启停的 [Pi Agent](https://github.com/earendil-works/pi) 守护进程。凭证写在 `~/.pi/agent/auth.json`，和终端 `pi` 共用。
+[核心特性](#核心特性) · [快速安装](#快速安装) · [快捷键与交互](#快捷键与交互) · [首次配置](#首次配置) · [隐私与安全](#隐私与安全) · [架构与开发](#架构与开发)
 
-面板在 **macOS 26（Tahoe）+** 使用系统液态玻璃（`NSGlassEffectView`）；**macOS 15–25** 自动降级为 `NSVisualEffectView` 磨砂玻璃。最低系统 15.0。本机调试降级可设 `LIULI_FORCE_FROSTED=1`。
+</div>
 
+---
+
+琉璃（Liuli）是一款面向日常阅读与写作工作流的跨平台悬浮翻译工具，交互风格接近 [Bob](https://github.com/ripperhe/Bob)。
+
+- **macOS**：原生 SwiftUI + AppKit 实现，在 **macOS 26 (Tahoe)+** 自动呈现系统液态玻璃（`NSGlassEffectView`），**macOS 15–25** 自动降级为磨砂玻璃（`NSVisualEffectView`）。
+- **Windows**：Electron 无边框半透明悬浮卡片与原生 DPI 圆角裁切，支持浅色 / 深色 / 跟随系统与高对比度模式。
+- **底层引擎**：随客户端自动启停的 [Pi Agent](https://github.com/earendil-works/pi) 本地守护进程，凭证存储在 `~/.pi/agent/auth.json`，与终端 `pi` CLI 共用登录状态。
+
+## 核心特性
+
+| 能力 | 说明 |
+| :--- | :--- |
+| **选中即译** | 优先通过系统辅助功能（macOS AX / Windows UIA）读取选区，不兼容应用自动回退复制并还原原剪贴板；空选区不误译旧内容，自动跳过密码框，Windows 终端不发送 `Ctrl+C`。 |
+| **截图翻译与 OCR** | 直接框选任意屏幕区域（兼容多屏缩放与负坐标）；结合系统本地 OCR 与视觉模型，原文与译文分开展示，亦支持无弹窗的「静默 OCR」复制与模型精修。 |
+| **公式转 LaTeX** | 框选数学公式即可输出可复制的 LaTeX 源码，并内置本地排版渲染预览（Windows 使用本地 KaTeX，macOS 使用原生 SwiftMath，无需外部 CDN）。 |
+| **连续解释与追问** | 在结果下方一键展开上下文追问，保留多轮对话并可关联本地 Markdown Wiki 目录辅助检索。 |
+| **加密剪贴板历史** | 支持文字、HTML / RTF 富文本与图片，支持中文与多关键词检索；记录与索引全部本机加密保存，不发送给任何模型。 |
+| **多模型直切** | 支持 ChatGPT 订阅（OpenAI Codex）及主流 API Key 供应商，在线刷新模型目录，在悬浮卡片底部即可一键切换模型。 |
+
+## 快速安装
+
+### macOS（Apple Silicon · macOS 15+）
+
+推荐一键安装（自动下载最新 [GitHub Releases](https://github.com/feeeeling/liuli/releases/latest) 中的预编译 `Liuli.app` 并安装至 `~/Applications`）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/feeeeling/liuli/main/install.sh | bash
 ```
-选中文字 / 截图 / 输入
-        │
-        ▼
-  琉璃.app（macOS） / Liuli.exe（Windows）
-        │  HTTP SSE  127.0.0.1（桌面版独立空闲端口）
-        ▼
-  liuli-daemon  ·  Pi Agent SDK
-        │
-        ▼
-  ~/.pi/agent/auth.json
+
+也可以直接前往 [Releases](https://github.com/feeeeling/liuli/releases/latest) 手动下载 `Liuli-macos-arm64.zip`，解压后将 `Liuli.app` 拖入 `~/Applications`。
+
+### Windows（Windows 11 x64）
+
+1. 前往 [Releases](https://github.com/feeeeling/liuli/releases/latest) 下载 `Liuli-windows-x64.zip`。
+2. 解压并保留完整目录结构，运行 `Liuli-win32-x64\Liuli.exe`（已内置 Electron / Node 运行时与后端依赖，无需额外安装 Node.js）。
+
+> [!NOTE]
+> Windows 11 x64 已实机验证；Windows 10、ARM64 与复杂多屏组合尚未完整实测。
+
+<details>
+<summary>从源码编译与运行（macOS / Windows）</summary>
+
+**macOS 强制从源码安装：**
+
+```bash
+LIULI_FROM_SOURCE=1 curl -fsSL https://raw.githubusercontent.com/feeeeling/liuli/main/install.sh | bash
 ```
 
-## Windows
+或克隆仓库本地构建：
 
-Windows 11 x64 已在本机验证。Windows 10 和 ARM64 尚未实测。
+```bash
+git clone https://github.com/feeeeling/liuli.git
+cd liuli
+make daemon-install && make app && make install
+```
 
-### 从源码运行
-
-安装 **Node.js 22.12+** 和 Git，在 PowerShell 中执行：
+**Windows 从源码运行与打包（需 Node.js 22.12+ 与 Git）：**
 
 ```powershell
 git clone https://github.com/feeeeling/liuli.git
@@ -36,138 +81,113 @@ cd liuli
 .\scripts\desktop-windows.ps1 -Action Start
 ```
 
-脚本兼容 Windows PowerShell 5.1 / PowerShell 7，支持中文和空格路径，不需要 make、Swift 或 Bash。若本机执行策略限制脚本，可仅对这次运行使用 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\desktop-windows.ps1 -Action Start`。
-
-启动后打开独立设置窗口，顶部分类为「通用 / 快捷键 / 模型 / 账号」。在「账号」登录供应商，再到「模型」选择型号；已有 Pi / OpenAI Codex 登录可直接使用，凭证与 Pi CLI 共用。支持图片的模型标有「视觉」。
-
-日常通过快捷键打开鼠标附近的无边框悬浮卡片。卡片不显示应用名称、图标或设置表单，采用与 Mac 接近的中性配色、圆角和间距；Windows 使用卡片内半透明材质和原生圆角裁切，可在「通用 → 外观 → 主题」选择跟随系统、浅色或深色，所有窗口立即同步，重启保留选择；同时适配高对比度与降低透明度设置。顶部拖动位置，边缘或右下角拖动调整宽度和可用高度；后续内容仍自动伸缩，无需切换模式或点击恢复按钮。Esc / × 收起，图钉保持显示。结果下方仅保留一个展开解释与追问的入口。
-
-| 操作 | Windows 入口 |
-| --- | --- |
-| 输入翻译 | Alt+A；输入后点击箭头或 Ctrl+Enter |
-| 划词翻译 | 选中文字后按 Alt+D，无需手动复制 |
-| 截图翻译 | Alt+S，框选后自动识别并翻译，原文与译文分开显示 |
-| 截图 OCR | Alt+Shift+S，框选后识别文字 |
-| 公式转 LaTeX | Alt+L，框选后显示公式预览与可复制源码 |
-| 静默 OCR | Alt+C，框选后复制文字；本地 OCR 可选模型精修，不弹出卡片 |
-| 剪贴板历史 | Alt+V，搜索复制过的文字或图片；↑↓ 选择、Enter 复制、Alt+1–9 快速选择 |
-| 取消框选 | Esc 或右键，不修改剪贴板、不调用模型 |
-| 图片文件 / 图片剪贴板 | 卡片右键菜单中选择图片或粘贴图片；Ctrl+Shift+V 粘贴图片 |
-| 解释与追问 | 结果下方 › / 追问，可检索设置的本地 Wiki |
-| 历史 | 设置 → 通用 → 历史，最近 40 条结果可恢复和清空，图片不保存 |
-| 设置 / 退出 | 卡片右键菜单或托盘菜单；设置窗口有退出入口 |
-
-七组全局快捷键可在设置中录制和修改；冲突时提示并保留其他可用入口。截图、图片、OCR、LaTeX 等操作通过快捷键、托盘或面板右键菜单进入；面板不再常驻额外工具栏。底部模型下拉菜单可直接切换，翻译或登录期间暂时禁用。
-
-截图选区在鼠标所在显示器框选，按实际屏幕像素裁剪，兼容缩放和负坐标显示器。Windows 本地 OCR 使用系统已有 OCR 语言包；没有可用语言包时，截图翻译和 OCR 仍可通过视觉模型完成。静默 OCR 在识别期间若检测到剪贴板发生变化，会保留新复制的内容。公式预览使用本地 KaTeX 资源，不依赖 CDN；无法排版的公式保留源码供复制。
-
-划词优先读取 Windows 辅助功能选区，必要时自动复制并恢复原剪贴板；空选区不使用旧剪贴板，密码框不读取，终端不发送 Ctrl+C。卡片默认约 420 个逻辑像素宽，短句自动收紧，长内容受屏幕可用空间和用户调整的高度上限约束，并在卡片内滚动；重启保留用户偏好的宽度和高度上限。右下角手柄支持方向键微调，Shift+方向键每次调整 50。
-
-若模型被当前订阅拒绝，请在设置中切换到可调用的型号；选择保存在本机。Windows 10、ARM64 和多屏实机组合仍需在相应设备上验证；macOS 使用 Liquid Glass，Windows 使用卡片内半透明材质。
-
-剪贴板历史监听 Windows 复制事件，默认保留最近 500 条文字、富文本和图片，并去重排序；点击或按 Enter 后复制回剪贴板，回到原应用按 Ctrl+V 使用。可在「通用 → 剪贴板」暂停记录、修改 100 / 500 / 1000 条上限或清空历史；在列表中按 Ctrl+Delete 删除选中记录。快捷键可自定义，搜索支持中文与多个关键词。
-
-记录、搜索索引和图片均在本机加密保存，密钥由 Windows 当前用户保护，不发送给翻译模型。应用遵循 Windows 的剪贴板排除标记，不记录应用启动前或暂停期间的内容；划词翻译内部的临时复制不会进入历史。单条文字最大 1 MiB、图片最大 8 MiB，总保存容量不超过 128 MiB；文件复制记录暂不支持。
-
-### 检查与打包
+检查与打包：
 
 ```powershell
 .\scripts\desktop-windows.ps1 -Action Check
 .\scripts\desktop-windows.ps1 -Action Package
 ```
 
-打包输出 `dist\Liuli-win32-x64\Liuli.exe`（在 x64 Windows 构建）。分发时需保留整个目录；打包程序已包含 Electron/Node 与后端依赖，使用者无需另装 Node。版本发布工作流也会构建 `Liuli-windows-x64.zip`。
+脚本兼容 Windows PowerShell 5.1 / PowerShell 7，支持中文与空格路径。若本机执行策略限制脚本运行，可临时执行：
 
-只运行后端可以使用 `scripts\daemon-windows.ps1`，支持 `-Action Install/Check/Build/Start` 和 `-Port 17892`。桌面版自动使用独立空闲端口并管理后端生命周期，不会占用另一个实例的固定端口。代理优先级为 `LIULI_HTTP_PROXY` → 环境代理 → Windows 系统静态 HTTP(S) 代理 → 常见本地混合端口；PAC 不自动解析。可通过 `LIULI_USER_DATA_DIR` 指定桌面偏好目录。
-
-测试范围和复现命令见 [Windows 测试记录](docs/windows-testing.md)。
-
-## macOS 安装
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/feeeeling/liuli/main/install.sh | bash
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\desktop-windows.ps1 -Action Start
 ```
 
-默认下载 [GitHub Releases](https://github.com/feeeeling/liuli/releases) 里的预编译 `Liuli.app`（几秒到一两分钟），装到 `~/Applications`。没有 Release 时才本地编译。
+</details>
 
-强制从源码编译：
+## 快捷键与交互
 
-```bash
-LIULI_FROM_SOURCE=1 curl -fsSL https://raw.githubusercontent.com/feeeeling/liuli/main/install.sh | bash
+| 功能 | macOS | Windows | 说明 |
+| :--- | :--- | :--- | :--- |
+| **选中 / 划词翻译** | `⌥D` | `Alt+D` | 光标选中文字后直接翻译，无需手动复制 |
+| **截图翻译** | `⌥S` | `Alt+S` | 框选屏幕区域，自动识别并翻译（原文 / 译文分离） |
+| **截图 OCR** | `⇧⌥S` | `Alt+Shift+S` | 框选区域识别文字 |
+| **公式转 LaTeX** | `⌥L` | `Alt+L` | 框选公式并展示排版预览与 LaTeX 源码 |
+| **输入翻译** | `⌥A` | `Alt+A` | 打开悬浮输入卡片（Windows 支持 `Ctrl+Enter` 提交） |
+| **静默 OCR** | `⌥C` | `Alt+C` | 框选后直接复制文字，不弹出卡片（可选模型精修） |
+| **剪贴板历史** | `⌥V` | `Alt+V` | `↑↓` 选择、`Enter` 复制、`⌥`/`Alt`+`1–9` 快选、`⌘⌫`/`Ctrl+Delete` 删除 |
+| **解释与追问** | 译文下方 `>` | 译文下方 `›` | 展开多轮对话，可选检索本地 Wiki 目录 |
+| **收起 / 取消** | `Esc` | `Esc` / 右键 | 收起面板或取消框选；图钉按钮可固定置顶 |
+
+> [!TIP]
+> - 以上 7 组全局快捷键均可在「设置 → 快捷键」中自定义（macOS 若同时运行 Bob 建议修改快捷键避免冲突）。
+> - 悬浮卡片支持边缘拖拽缩放与尺寸记忆；Windows 卡片还支持 `Ctrl+Shift+V` / 右键菜单粘贴或选择图片，以及右下角手柄方向键微调（`Shift`+方向键步进 50px）。
+
+## 首次配置
+
+1. **登录账号**：打开「设置 → 账号」登录模型供应商（ChatGPT 订阅选择 **OpenAI Codex**，API Key 选择对应供应商），或在终端执行 `pi login` 直接复用凭证。
+2. **选择模型**：在「设置 → 模型」或面板底部下拉框切换模型（标有「视觉」的模型支持截图翻译、OCR 与公式识别）。启动或点击刷新会自动同步在线模型目录（`PI_OFFLINE=1` 时仅使用本地目录）。
+3. **授予 macOS 系统权限**（仅首次需要）：
+   - **辅助功能**：用于选中翻译（升级应用后若权限失效，请在系统设置中先取消再重新勾选「琉璃」并重启）。
+   - **屏幕录制**：用于截图翻译 / OCR / 公式识别（无需开启系统音频，授权后需重启应用生效）。
+
+## 隐私与安全
+
+- **本机加密存储**：剪贴板历史的记录、搜索索引与图片均使用 **AES-256-GCM** 在本地加密保存，密钥分别由 macOS Keychain 与 Windows 当前用户保护（DPAPI），**绝不上传或发送给翻译模型**。
+- **尊重隐私标记**：自动跳过 macOS（`Concealed` / `Transient` / `AutoGenerated`）与 Windows（`ExcludeClipboardContentFromMonitorProcessing` / `CanIncludeInClipboardHistory`）隐私标记，不记录启动前、暂停期间或划词内部复制的内容。
+- **可控配额**：剪贴板默认保留最近 500 条（支持 100 / 500 / 1000 条切换、暂停与清空），单图上限 8 MiB、总容量上限 128 MiB（暂不支持文件复制记录）；翻译历史保留最近 40 条纯文本记录（不保存图片）。
+
+## 架构与开发
+
+```mermaid
+flowchart TD
+    Trigger["选中文字 / 截图框选 / 手动输入"]
+    Client["桌面客户端<br/>macOS: Liuli.app (SwiftUI + AppKit)<br/>Windows: Liuli.exe (Electron)"]
+    Daemon["liuli-daemon · Pi Agent SDK<br/>127.0.0.1 HTTP + SSE（桌面版自动分配空闲端口）"]
+    Auth["~/.pi/agent/auth.json<br/>与终端 pi CLI 共用凭证"]
+
+    Trigger --> Client --> Daemon --> Auth
 ```
 
-发布新版本：打 tag 后 GitHub Actions 会自动打包并上传 Release。
+### 目录结构
 
-```bash
-git tag v0.2.0 && git push origin v0.2.0
-```
+| 目录 / 文件 | 说明 |
+| :--- | :--- |
+| `app/` | macOS 原生客户端（SwiftUI 菜单栏、悬浮面板、加密剪贴板与单元测试） |
+| `desktop/` | Windows Electron 桌面客户端、原生 C# 辅助工具与端到端测试 |
+| `daemon/` | 基于 Pi Agent SDK 的本地 HTTP + SSE 守护进程 |
+| `scripts/` | macOS 打包脚本、Windows PowerShell 入口与 Node 运行时内置脚本 |
+| `docs/` | [Windows 测试记录](docs/windows-testing.md) 与 [图标设计说明](docs/icon.md) |
+| `install.sh` | macOS 一键安装脚本 |
 
-从源码：
+<details>
+<summary>开发命令、环境变量与发版说明</summary>
 
-```bash
-git clone https://github.com/feeeeling/liuli.git
-cd liuli
-make daemon-install && make app && make install
-```
-
-## macOS 使用
-
-macOS 同样支持剪贴板历史：按 **⌥V** 打开搜索卡片，输入中文或多个关键词，↑↓ 选择、Enter 复制，随后自行 ⌘V 粘贴；⌥1–9 快速选择，⌘⌫ 删除单条。记录少时面板自动收紧，跟随 Mac 原生玻璃材质和明暗外观。菜单栏也有「剪贴板历史」入口，快捷键可在设置中修改。
-
-「通用 → 剪贴板」可暂停、设置 100 / 500 / 1000 条保留上限或清空。支持文字、HTML / RTF 富文本、PNG / TIFF 图片，记录和索引用 AES-GCM 在本机加密，密钥存于 Keychain；不发送给翻译模型。自动跳过 concealed / transient / autogenerated 隐私标记和划词内部复制，只记录程序启动后发生的复制。图片保存为 PNG 并生成缩略图，单图上限 8 MiB，总容量 128 MiB；暂不支持文件复制记录。
-
-macOS 使用系统 pasteboard 的 changeCount 检测变化；如系统询问剪贴板或钥匙串访问，请在系统界面按自己的偏好授权。拒绝访问时会显示状态，不会绕过系统权限。[Apple 的访问行为说明](https://developer.apple.com/documentation/appkit/nspasteboard/accessbehavior-swift.enum)。
-
-菜单栏会出现「琉璃」。第一次请授权（每个权限只做一次）：
-
-1. **辅助功能** — 划词翻译
-2. **屏幕录制** — 截图翻译 / OCR / 公式（不要开音频）
-
-然后在 **设置 → 账号** 登录模型供应商（ChatGPT 订阅用 OpenAI Codex；API Key 用对应供应商），或终端执行 `pi login`。安装脚本若未检测到 `pi`，会接着安装 Pi CLI。
-
-启动应用、打开模型设置或点击「刷新模型列表」时，会通过 Pi 的在线目录获取已配置供应商的最新模型，无需升级应用来添加新模型。网络失败时保留本地列表并显示提示；`PI_OFFLINE` 模式只使用本地目录。
-
-| 快捷键 | 作用 |
-| --- | --- |
-| ⌥D | 划词翻译 |
-| ⌥S | 截图翻译 |
-| ⇧⌥S | 截图 OCR |
-| ⌥L | 公式转 LaTeX |
-| ⌥A | 输入翻译 |
-| ⌥C | 静默 OCR（复制到剪贴板） |
-| 译文下方 `>` | 简要解释并追问；可检索本地 wiki |
-| Esc | 关闭面板 |
-
-快捷键可在设置里改。与 Bob 同时开着会冲突。
-
-## 开发
+### macOS 本地开发
 
 ```bash
 make daemon-install
-make dev          # 打 debug .app 并打开，不要 swift run
+make dev          # 构建 debug .app 并启动（不要直接 swift run）
 ```
 
-请固定用 `dist/Liuli.app` 或 `~/Applications/Liuli.app`，否则 TCC 权限会丢。
+建议固定使用 `dist/Liuli.app` 或 `~/Applications/Liuli.app` 调试，避免 TCC 权限频繁失效。
 
-| 变量 | 含义 |
-| --- | --- |
-| `LIULI_PORT` | 守护进程端口，默认 `17891` |
-| `LIULI_HTTP_PROXY` | 覆盖自动探测的代理 |
-| `LIULI_MODEL` | 指定模型，如 `xai/grok-4.6` |
-| `LIULI_FORCE_FROSTED` | `1` 时强制磨砂玻璃（在 Tahoe 上预览 15–25 降级） |
+### 仅启动 Windows 后端
 
-菜单栏 App 不继承终端 `HTTP_PROXY`；守护进程会探测 Clash 混合端口（7890 等）和系统代理。
+可使用 `scripts\daemon-windows.ps1`（支持 `-Action Install/Check/Build/Start` 与 `-Port 17892`）。
 
-## 目录
+### 环境变量
 
+| 变量 | 说明 |
+| :--- | :--- |
+| `LIULI_PORT` | 守护进程端口（macOS 默认 `17891`；Windows 桌面版自动使用空闲端口） |
+| `LIULI_HTTP_PROXY` | 手动指定 HTTP(S) 代理（优先于环境代理、系统静态代理与本地常见混合端口） |
+| `LIULI_MODEL` | 启动时指定的模型 ID，例如 `openai-codex/gpt-5.4` |
+| `LIULI_FORCE_FROSTED` | 设为 `1` 可在 macOS 26 Tahoe 上预览 macOS 15–25 磨砂玻璃降级效果 |
+| `LIULI_USER_DATA_DIR` | 指定 Windows 桌面端偏好与数据存储目录 |
+| `PI_OFFLINE` | 仅使用本地模型目录，不请求在线刷新 |
+
+### 发布新版本
+
+推送版本 Tag 后，GitHub Actions 会自动构建并验证 macOS / Windows 双端产物，完成后统一发布到 GitHub Releases：
+
+```bash
+git tag v0.4.3 && git push origin v0.4.3
 ```
-app/        SwiftUI 菜单栏 + 悬浮面板
-desktop/    Windows Electron 桌面面板 + 打包与界面测试
-daemon/     Pi Agent HTTP + SSE
-scripts/    macOS 打包 / Windows PowerShell 入口 / vendor Node
-install.sh  一键安装
-```
+
+</details>
 
 ## License
 
-MIT
+本项目采用 [MIT](LICENSE) 协议开源。
