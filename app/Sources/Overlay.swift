@@ -71,9 +71,7 @@ final class OverlayPanelController {
         panel.isFloatingPanel = true
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = true
+        GlassChrome.configurePanel(panel)
         panel.hidesOnDeactivate = false
         panel.sharingType = .none
         panel.isMovableByWindowBackground = true
@@ -90,10 +88,11 @@ final class OverlayPanelController {
         hosting.safeAreaRegions = []
         hosting.focusRingType = .none
         updateHostingSizing()
-        let chrome = GlassChrome.wrap(hosting)
+        let chrome = GlassChrome.wrap(hosting, cornerRadius: LiuliTheme.panelRadius)
         chrome.focusRingType = .none
         panel.contentView = chrome
-        stripFocusChrome(chrome)
+        panel.hostingView = hosting
+        stripFocusChrome(hosting)
         self.panel = panel
         self.hosting = hosting
         NotificationCenter.default.addObserver(
@@ -144,6 +143,7 @@ final class OverlayPanelController {
         state.panelLiveResizing = false
         if let panel {
             state.persistPanelSize(panel.frame.size)
+            if panel.hasShadow { panel.invalidateShadow() }
         }
         updateHostingSizing()
     }
@@ -214,6 +214,7 @@ final class OverlayPanelController {
         {
             applyingSize = true
             panel.setFrame(frame, display: true)
+            if panel.hasShadow { panel.invalidateShadow() }
             applyingSize = false
         }
     }
@@ -236,6 +237,7 @@ final class OverlayPanelController {
         origin.y = min(max(origin.y, visible.minY + 12), visible.maxY - frame.height - 12)
         applyingSize = true
         panel.setFrame(NSRect(origin: origin, size: frame.size), display: false)
+        if panel.hasShadow { panel.invalidateShadow() }
         applyingSize = false
     }
 }
@@ -280,6 +282,7 @@ private struct EditorChromeStripper: NSViewRepresentable {
 
 final class OverlayPanel: NSPanel {
     var allowKey = false
+    weak var hostingView: NSView?
 
     override var canBecomeKey: Bool { allowKey }
     override var canBecomeMain: Bool { false }
@@ -287,10 +290,10 @@ final class OverlayPanel: NSPanel {
 
     override func becomeKey() {
         super.becomeKey()
-        if let contentView {
-            stripFocusChrome(contentView)
+        if let target = hostingView {
+            stripFocusChrome(target)
             DispatchQueue.main.async {
-                stripFocusChrome(contentView)
+                stripFocusChrome(target)
             }
         }
     }

@@ -3,8 +3,22 @@ import AppKit
 /// Panel / toast chrome: Liquid Glass on macOS 26+, frosted `NSVisualEffectView` below.
 @MainActor
 enum GlassChrome {
+    static var usesLiquidGlass: Bool {
+        shouldUseLiquidGlass && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+    }
+
+    /// Configure transparent floating panel properties to match the active chrome.
+    /// On macOS 26+, `NSGlassEffectView` renders its own Liquid Glass surface/elevation;
+    /// keeping legacy `NSPanel.hasShadow = true` on a borderless panel makes WindowServer
+    /// draw a rectangular gray shadow box behind the rounded corners.
+    static func configurePanel(_ panel: NSPanel) {
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = !usesLiquidGlass
+    }
+
     static func wrap(_ content: NSView, cornerRadius: CGFloat = 16) -> NSView {
-        if shouldUseLiquidGlass {
+        if usesLiquidGlass {
             if #available(macOS 26.0, *) {
                 return wrapLiquidGlass(content, cornerRadius: cornerRadius)
             }
@@ -34,12 +48,14 @@ enum GlassChrome {
             let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             return NSColor.black.withAlphaComponent(dark ? 0.32 : 0.10)
         }
-        glass.contentView = content
         glass.focusRingType = .none
-        glass.wantsLayer = true
-        glass.layer?.borderWidth = 0
-        glass.layer?.borderColor = CGColor.clear
         content.focusRingType = .none
+        content.wantsLayer = true
+        content.layer?.cornerRadius = cornerRadius
+        content.layer?.cornerCurve = .continuous
+        content.layer?.masksToBounds = true
+        content.layer?.backgroundColor = NSColor.clear.cgColor
+        glass.contentView = content
         content.translatesAutoresizingMaskIntoConstraints = false
         let container = content.superview ?? glass
         if container !== content {
@@ -54,7 +70,7 @@ enum GlassChrome {
     }
 
     static func roundedMask(cornerRadius: CGFloat) -> NSImage {
-        let side = max(cornerRadius * 2, 2)
+        let side = max(cornerRadius * 2 + 1, 3)
         let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
             NSColor.black.setFill()
             NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius).fill()
@@ -86,15 +102,15 @@ final class FrostedPlateView: NSVisualEffectView {
         state = .active
         wantsLayer = true
         maskImage = GlassChrome.roundedMask(cornerRadius: cornerRadius)
-        if #available(macOS 10.15, *) {
-            layer?.cornerCurve = .continuous
-        }
+        layer?.cornerCurve = .circular
         layer?.masksToBounds = true
         layer?.cornerRadius = cornerRadius
 
         tint.wantsLayer = true
         tint.translatesAutoresizingMaskIntoConstraints = false
         content.focusRingType = .none
+        content.wantsLayer = true
+        content.layer?.backgroundColor = NSColor.clear.cgColor
         content.translatesAutoresizingMaskIntoConstraints = false
         addSubview(tint)
         addSubview(content)

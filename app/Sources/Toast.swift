@@ -12,17 +12,15 @@ enum Toast {
         hosting.frame = NSRect(x: 0, y: 0, width: 280, height: 48)
         let panel = OverlayPanel(
             contentRect: hosting.frame,
-            styleMask: [.borderless, .nonactivatingPanel],
+            styleMask: [.borderless, .fullSizeContentView, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
         panel.isFloatingPanel = true
         panel.level = .statusBar
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = true
+        GlassChrome.configurePanel(panel)
         panel.hidesOnDeactivate = false
-        panel.contentView = GlassChrome.wrap(hosting)
+        panel.contentView = GlassChrome.wrap(hosting, cornerRadius: LiuliTheme.panelRadius)
         if let screen = NSScreen.main?.visibleFrame {
             panel.setFrameOrigin(NSPoint(
                 x: screen.midX - 140,

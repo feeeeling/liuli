@@ -37,14 +37,14 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
     private func ensurePanel() -> ClipboardPanel {
         if let panel { return panel }
         let panel = ClipboardPanel(contentRect: NSRect(x: 0, y: 0, width: 480, height: 260),
-            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            styleMask: [.borderless, .fullSizeContentView, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.delegate = self; panel.isFloatingPanel = true; panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-        panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = true
+        GlassChrome.configurePanel(panel)
         panel.hidesOnDeactivate = false; panel.sharingType = .none
         let root = ClipboardHistoryView(history: history) { [weak self] in self?.hide(restore: false); self?.settings() }
         let host = NSHostingView(rootView: root); host.sizingOptions = []; host.safeAreaRegions = []
-        panel.contentView = GlassChrome.wrap(host)
+        panel.contentView = GlassChrome.wrap(host, cornerRadius: LiuliTheme.panelRadius)
         self.panel = panel
         return panel
     }
@@ -71,6 +71,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         frame.origin.y = max(visible.minY + 12, top - height)
         frame.origin.x = max(visible.minX + 12, min(frame.minX, visible.maxX - width - 12))
         panel.setFrame(frame, display: true)
+        if panel.hasShadow { panel.invalidateShadow() }
     }
     private func hide(restore: Bool = true) {
         guard let panel, history.isVisible else { return }

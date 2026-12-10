@@ -19,6 +19,12 @@ class ClipboardWindow {
     this.window.setMenu(null);
     this.window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     this.window.webContents.on("will-navigate", event => event.preventDefault());
+    this.window.on("show", () => {
+      if (!this.window || this.window.isDestroyed()) return;
+      const { width, height } = this.window.getBounds();
+      this.window.setShape(roundedRegion(width, height));
+      this.chrome?.round(this.window);
+    });
     this.window.on("blur", () => { if (!this.using) this.window.hide(); });
     this.window.on("close", event => { if (!this.quitting()) { event.preventDefault(); void this.hide(); } });
     this.loading = this.window.loadFile(path.join(__dirname, "renderer", "clipboard.html"));

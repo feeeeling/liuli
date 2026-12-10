@@ -75,11 +75,11 @@ function appearance() {
     reducedTransparency: nativeTheme.prefersReducedTransparency,
     highContrast: nativeTheme.shouldUseHighContrastColors };
 }
-function applyPanelShape() {
+function applyPanelShape(force = false) {
   if (!window || window.isDestroyed()) return;
   const { width, height } = window.getBounds();
   const key = `${width}:${height}:${screen.getDisplayMatching(window.getBounds()).scaleFactor}`;
-  if (panelShapeKey === key) return;
+  if (!force && panelShapeKey === key) return;
   panelShapeKey = key;
   window.setShape(roundedRegion(width, height));
   windowChrome?.round(window);
@@ -891,7 +891,7 @@ else {
       window.on("resized", () => {
         if (panelGesture?.native) void Promise.resolve(endPanelGesture()).catch(error => console.error("[liuli] panel size:", error.message));
       });
-      window.on("show", applyPanelShape);
+      window.on("show", () => applyPanelShape(true));
       screen.on("display-metrics-changed", () => fitPanel(screen.getDisplayMatching(window.getBounds()).workArea));
       window.on("close", (event) => {
         if (!quitting && tray) {
