@@ -1,89 +1,203 @@
 import AppKit
 import ApplicationServices
+import ClipboardMac
 import CoreGraphics
 import ScreenCaptureKit
 import Vision
 
+enum SelectionCaptureResult: Equatable, Sendable {
+    case text(String)
+    case empty
+    case accessibilityDenied
+    case passwordField
+}
+
 enum SelectionCapture {
-    static func readSelectedText() async -> String? {
-        Permissions.promptAccessibility()
-        if let ax = axSelectedText(), !ax.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return ax
-        }
-        return await clipboardFallback()
+    private enum AXResult {
+        case text(String)
+        case passwordField
+        case none
     }
 
-    private static func axSelectedText() -> String? {
+    @MainActor
+    static func readSelectedText(
+        fromMenu: Bool = false,
+        triggerKeyCode: CGKeyCode? = nil
+    ) async -> SelectionCaptureResult {
+        Permissions.promptAccessibility()
+        guard Permissions.accessibilityTrusted else {
+            return .accessibilityDenied
+        }
+        if fromMenu {
+            // Allow the menu bar dropdown to close so focus returns to the frontmost app.
+            try? await Task.sleep(for: .milliseconds(120))
+        }
+        switch axSelectedText() {
+        case .text(let text):
+            return .text(text)
+        case .passwordField:
+            return .passwordField
+        case .none:
+            break
+        }
+        let targetPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let text = await PasteboardSelectionCopy.capture(
+            waitForRelease: {
+                await PasteboardSelectionCopy.waitUntilReleased {
+                    modifiersOrTriggerHeld(triggerKeyCode: triggerKeyCode)
+                }
+            },
+            canContinue: {
+                guard let targetPID else { return true }
+                return NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID
+            },
+            postCopy: {
+                await postCommandC()
+            }
+        )
+        if let text {
+            return .text(text)
+        }
+        return .empty
+    }
+
+    private static func axSelectedText() -> AXResult {
+        guard var element = focusedElement() else { return .none }
+        for _ in 0..<5 {
+            if isSecureTextField(element) {
+                return .passwordField
+            }
+            if let text = selectedText(from: element) {
+                return .text(text)
+            }
+            guard let parent = parentElement(of: element) else { break }
+            let role = stringAttribute(parent, kAXRoleAttribute as CFString)
+            if role == (kAXWindowRole as String) || role == (kAXApplicationRole as String) {
+                break
+            }
+            element = parent
+        }
+        return .none
+    }
+
+    private static func focusedElement() -> AXUIElement? {
         let systemWide = AXUIElementCreateSystemWide()
         var focused: AnyObject?
-        guard AXUIElementCopyAttributeValue(
+        if AXUIElementCopyAttributeValue(
             systemWide,
             kAXFocusedUIElementAttribute as CFString,
             &focused
-        ) == .success, let focused else { return nil }
+        ) == .success, let focused {
+            return (focused as! AXUIElement)
+        }
+        if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier {
+            let appElement = AXUIElementCreateApplication(pid)
+            var appFocused: AnyObject?
+            if AXUIElementCopyAttributeValue(
+                appElement,
+                kAXFocusedUIElementAttribute as CFString,
+                &appFocused
+            ) == .success, let appFocused {
+                return (appFocused as! AXUIElement)
+            }
+        }
+        return nil
+    }
 
-        let element = focused as! AXUIElement
-        var selected: AnyObject?
-        if AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &selected) == .success,
-           let text = selected as? String,
-           !text.isEmpty
+    private static func parentElement(of element: AXUIElement) -> AXUIElement? {
+        var parent: AnyObject?
+        guard AXUIElementCopyAttributeValue(element, kAXParentAttribute as CFString, &parent) == .success,
+              let parent
+        else { return nil }
+        return (parent as! AXUIElement)
+    }
+
+    private static func stringAttribute(_ element: AXUIElement, _ attribute: CFString) -> String? {
+        var value: AnyObject?
+        guard AXUIElementCopyAttributeValue(element, attribute, &value) == .success else { return nil }
+        return value as? String
+    }
+
+    private static func isSecureTextField(_ element: AXUIElement) -> Bool {
+        stringAttribute(element, kAXSubroleAttribute as CFString) == (kAXSecureTextFieldSubrole as String)
+    }
+
+    private static func selectedText(from element: AXUIElement) -> String? {
+        if let text = stringAttribute(element, kAXSelectedTextAttribute as CFString),
+           !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         {
             return text
         }
-        return nil
-    }
 
-    private static func clipboardFallback() async -> String? {
-        let pasteboard = NSPasteboard.general
-        let before = pasteboard.changeCount
-        let backup = PasteboardBackup()
-        postCommandC()
-        try? await Task.sleep(for: .milliseconds(90))
-        guard pasteboard.changeCount != before else { return nil }
-        let text = pasteboard.string(forType: .string)
-        backup.restore()
-        if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return text
+        var rangeObject: AnyObject?
+        if AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeObject) == .success,
+           let rangeObject,
+           CFGetTypeID(rangeObject) == AXValueGetTypeID()
+        {
+            let axRange = rangeObject as! AXValue
+            var cfRange = CFRange()
+            if AXValueGetType(axRange) == .cfRange,
+               AXValueGetValue(axRange, .cfRange, &cfRange),
+               cfRange.length > 0
+            {
+                var rangedText: AnyObject?
+                if AXUIElementCopyParameterizedAttributeValue(
+                    element,
+                    kAXStringForRangeParameterizedAttribute as CFString,
+                    axRange,
+                    &rangedText
+                ) == .success,
+                   let text = rangedText as? String,
+                   !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                {
+                    return text
+                }
+            }
         }
+
+        // WebKit / Safari / Mail / Notes often expose multi-node selections via text markers.
+        var markerRange: AnyObject?
+        if AXUIElementCopyAttributeValue(element, "AXSelectedTextMarkerRange" as CFString, &markerRange) == .success,
+           let markerRange
+        {
+            var markerText: AnyObject?
+            if AXUIElementCopyParameterizedAttributeValue(
+                element,
+                "AXStringForTextMarkerRange" as CFString,
+                markerRange,
+                &markerText
+            ) == .success,
+               let text = markerText as? String,
+               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            {
+                return text
+            }
+        }
+
         return nil
     }
 
-    private static func postCommandC() {
-        let source = CGEventSource(stateID: .hidSystemState)
+    private static func modifiersOrTriggerHeld(triggerKeyCode: CGKeyCode?) -> Bool {
+        let modifierMask: CGEventFlags = [.maskAlternate, .maskControl, .maskShift, .maskCommand]
+        let flags = CGEventSource.flagsState(.combinedSessionState)
+        if !flags.intersection(modifierMask).isEmpty {
+            return true
+        }
+        if let triggerKeyCode, CGEventSource.keyState(.combinedSessionState, key: triggerKeyCode) {
+            return true
+        }
+        return false
+    }
+
+    private static func postCommandC() async {
+        let source = CGEventSource(stateID: .privateState)
         let down = CGEvent(keyboardEventSource: source, virtualKey: 0x08, keyDown: true)
         down?.flags = .maskCommand
         let up = CGEvent(keyboardEventSource: source, virtualKey: 0x08, keyDown: false)
         up?.flags = .maskCommand
-        down?.post(tap: .cghidEventTap)
-        up?.post(tap: .cghidEventTap)
-    }
-}
-
-private struct PasteboardBackup {
-    let items: [[String: Data]]
-
-    init() {
-        items = NSPasteboard.general.pasteboardItems?.map { item in
-            var dict: [String: Data] = [:]
-            for type in item.types {
-                if let data = item.data(forType: type) {
-                    dict[type.rawValue] = data
-                }
-            }
-            return dict
-        } ?? []
-    }
-
-    func restore() {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        for dict in items {
-            let item = NSPasteboardItem()
-            for (key, value) in dict {
-                item.setData(value, forType: NSPasteboard.PasteboardType(key))
-            }
-            pasteboard.writeObjects([item])
-        }
+        down?.post(tap: .cgSessionEventTap)
+        try? await Task.sleep(for: .milliseconds(8))
+        up?.post(tap: .cgSessionEventTap)
     }
 }
 

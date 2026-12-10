@@ -190,7 +190,8 @@ final class HotKeyManager {
 
     private func handle(id: UInt32) {
         switch HotKeyAction.allCases.first(where: { $0.carbonID == id }) {
-        case .translateSelection: state.translateSelection()
+        case .translateSelection:
+            state.translateSelection(triggerKeyCode: state.chord(for: .translateSelection).keyCode)
         case .screenshotTranslate: state.screenshotTranslate()
         case .screenshotOCR: state.screenshotOCR()
         case .formulaLatex: state.formulaToLatex()

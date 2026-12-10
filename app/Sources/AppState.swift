@@ -57,6 +57,7 @@ final class AppState {
     private var streamGeneration = 0
     private var loginTask: Task<Void, Never>?
     private var loginGeneration = 0
+    private var isCapturingSelection = false
     private let defaults = UserDefaults.standard
     private let historyStore = HistoryStore()
 
@@ -140,8 +141,8 @@ final class AppState {
         onPanelResizeReset?()
     }
 
-    func translateSelection() {
-        Task { await translateSelectionAsync() }
+    func translateSelection(fromMenu: Bool = false, triggerKeyCode: UInt32? = nil) {
+        Task { await translateSelectionAsync(fromMenu: fromMenu, triggerKeyCode: triggerKeyCode) }
     }
 
     func screenshotTranslate() {
@@ -509,29 +510,46 @@ final class AppState {
         await streamTask?.value
     }
 
-    private func translateSelectionAsync() async {
+    private func translateSelectionAsync(fromMenu: Bool = false, triggerKeyCode: UInt32? = nil) async {
+        guard !isCapturingSelection else { return }
+        isCapturingSelection = true
+        defer { isCapturingSelection = false }
+        cancelStream()
         mode = .translate
         screenshot = nil
         resetFollowUp()
         needsKeyWindow = false
+        refreshPermissions()
         clipboardHistory.beginInternalCopy()
-        let text = await SelectionCapture.readSelectedText()
+        let captured = await SelectionCapture.readSelectedText(
+            fromMenu: fromMenu,
+            triggerKeyCode: triggerKeyCode.map { CGKeyCode($0) }
+        )
         clipboardHistory.endInternalCopy()
         captureReadingSnapshot()
-        guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        switch captured {
+        case .text(let text):
+            sourceText = text
+            resultText = ""
+            lastError = nil
+            showPanel()
+            await runCurrentTask()
+        case .accessibilityDenied:
             sourceText = ""
             resultText = ""
-            lastError = Permissions.accessibilityTrusted
-                ? "没有选中文字。"
-                : "没有选中文字。请先选中文本，或授予辅助功能权限。"
+            lastError = "需要「辅助功能」权限才能直接读取选中文字。请在系统设置 → 隐私与安全性 → 辅助功能中允许琉璃（若更新后已勾选，请先取消再重新开启并重启琉璃）。"
             showPanel()
-            return
+        case .passwordField:
+            sourceText = ""
+            resultText = ""
+            lastError = "不能读取密码输入框。"
+            showPanel()
+        case .empty:
+            sourceText = ""
+            resultText = ""
+            lastError = "没有读取到选中文字。请先用光标选中文字后再按快捷键。"
+            showPanel()
         }
-        sourceText = text
-        resultText = ""
-        lastError = nil
-        showPanel()
-        await runCurrentTask()
     }
 
     private func captureAndRun(mode: TaskMode) async {

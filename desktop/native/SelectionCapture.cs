@@ -18,9 +18,18 @@ internal static class SelectionCapture
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window, int command);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+    [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint threadId, ref GUITHREADINFO info);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder buffer, int maxCount);
+    [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr window, int index);
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
     [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint count, INPUT[] input, int size);
+    [StructLayout(LayoutKind.Sequential)] struct RECT { public int left, top, right, bottom; }
+    [StructLayout(LayoutKind.Sequential)] struct GUITHREADINFO {
+        public int cbSize, flags;
+        public IntPtr hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret;
+        public RECT rcCaret;
+    }
     [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public INPUTUNION data; }
     [StructLayout(LayoutKind.Explicit)] struct INPUTUNION {
         [FieldOffset(0)] public KEYBDINPUT keyboard;
@@ -61,16 +70,20 @@ internal static class SelectionCapture
                 return;
             }
             var foreground = GetForegroundWindow();
+            if (foreground == IntPtr.Zero)
+                throw new InvalidOperationException("未读取到选中文字，请先选中文字再按划词快捷键。");
+            uint owner;
+            uint foregroundThread = GetWindowThreadProcessId(foreground, out owner);
+            if (IsWin32PasswordControl(foregroundThread))
+                throw new InvalidOperationException("不能读取密码输入框。");
             string selected = null;
             bool password = false;
-            bool focusChecked = false;
             // A broken accessibility provider must not hold the shortcut indefinitely.
             var reader = new Thread(() => {
                 try {
                     var element = AutomationElement.FocusedElement;
                     if (element == null) return;
                     password = element.Current.IsPassword;
-                    focusChecked = true;
                     if (password) return;
                     for (int i = 0; element != null && i < 5; i++) {
                         object pattern;
@@ -90,7 +103,7 @@ internal static class SelectionCapture
             reader.IsBackground = true;
             reader.SetApartmentState(ApartmentState.MTA);
             reader.Start();
-            reader.Join(650);
+            reader.Join(750);
             if (password) throw new InvalidOperationException("不能读取密码输入框。");
             if (GetForegroundWindow() != foreground)
                 throw new InvalidOperationException("当前应用已切换，请重新选择文字后按快捷键。");
@@ -98,11 +111,11 @@ internal static class SelectionCapture
                 Write(selected, "accessibility", null);
                 return;
             }
-            if (!focusChecked)
-                throw new InvalidOperationException("当前应用无法读取选中文字，请使用卡片中的粘贴文本。");
-            uint owner;
-            GetWindowThreadProcessId(foreground, out owner);
-            string processName = Process.GetProcessById((int)owner).ProcessName.ToLowerInvariant();
+            string processName = "";
+            try {
+                if (owner != 0)
+                    processName = Process.GetProcessById((int)owner).ProcessName.ToLowerInvariant();
+            } catch { }
             // Ctrl+C interrupts jobs in terminals; only use their accessibility selection.
             if (Array.IndexOf(new[] { "windowsterminal", "openconsole", "conhost", "cmd", "powershell", "pwsh", "mintty", "wezterm-gui", "alacritty" }, processName) >= 0)
                 throw new InvalidOperationException("终端未提供选中文字，请复制后使用卡片中的粘贴文本。");
@@ -180,6 +193,23 @@ internal static class SelectionCapture
                 } catch { }
             }
         }
+    }
+
+    static bool IsWin32PasswordControl(uint threadId)
+    {
+        if (threadId == 0) return false;
+        var info = new GUITHREADINFO();
+        info.cbSize = Marshal.SizeOf(typeof(GUITHREADINFO));
+        if (!GetGUIThreadInfo(threadId, ref info) || info.hwndFocus == IntPtr.Zero)
+            return false;
+        var className = new StringBuilder(64);
+        if (GetClassName(info.hwndFocus, className, className.Capacity) <= 0)
+            return false;
+        string name = className.ToString();
+        bool isEdit = name.Equals("Edit", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("RichEdit", StringComparison.OrdinalIgnoreCase);
+        if (!isEdit) return false;
+        return (GetWindowLong(info.hwndFocus, -16) & 0x0020) != 0;
     }
 
     static void WaitForModifiers()

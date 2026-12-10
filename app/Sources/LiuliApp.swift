@@ -21,7 +21,7 @@ struct LiuliApp: App {
         }
         .commands {
             CommandMenu("翻译") {
-                Button("选中翻译") { delegate.appState.translateSelection() }
+                Button("选中翻译") { delegate.appState.translateSelection(fromMenu: true) }
                 Button("截图翻译") { delegate.appState.screenshotTranslate() }
                 Button("截图 OCR") { delegate.appState.screenshotOCR() }
                 Button("公式转 LaTeX") { delegate.appState.formulaToLatex() }
@@ -105,7 +105,7 @@ struct MenuBarContent: View {
             Text(state.status)
                 .foregroundStyle(.secondary)
             Divider()
-            Button("选中翻译") { state.translateSelection() }
+            Button("选中翻译") { state.translateSelection(fromMenu: true) }
             Button("截图翻译") { state.screenshotTranslate() }
             Button("截图 OCR") { state.screenshotOCR() }
             Button("公式转 LaTeX") { state.formulaToLatex() }
