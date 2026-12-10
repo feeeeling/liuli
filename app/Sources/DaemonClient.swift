@@ -229,7 +229,7 @@ actor DaemonClient {
         ]
         if let apiKey { body["apiKey"] = apiKey }
         request.httpBody = try JSONEncoder().encode(body)
-        request.timeoutInterval = 300
+        request.timeoutInterval = 600
         applyAuth(&request)
 
         let (bytes, response) = try await session.bytes(for: request)

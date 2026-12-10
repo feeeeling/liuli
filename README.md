@@ -33,7 +33,7 @@
 | **公式转 LaTeX** | 框选数学公式即可输出可复制的 LaTeX 源码，并内置本地排版渲染预览（Windows 使用本地 KaTeX，macOS 使用原生 SwiftMath，无需外部 CDN）。 |
 | **连续解释与追问** | 在结果下方一键展开上下文追问，保留多轮对话并可关联本地 Markdown Wiki 目录辅助检索。 |
 | **加密剪贴板历史** | 支持文字、HTML / RTF 富文本与图片，支持中文与多关键词检索；记录与索引全部本机加密保存，不发送给任何模型。 |
-| **多模型直切** | 支持 ChatGPT 订阅（OpenAI Codex）及主流 API Key 供应商，在线刷新模型目录，在悬浮卡片底部即可一键切换模型。 |
+| **多模型直切** | 支持 ChatGPT 订阅（OpenAI Codex）、Google AI Ultra 订阅（Gemini 4）及主流 API Key 供应商，在线刷新模型目录，在悬浮卡片底部即可一键切换模型。 |
 
 ## 快速安装
 
@@ -116,7 +116,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\desktop-window
 
 ## 首次配置
 
-1. **登录账号**：打开「设置 → 账号」登录模型供应商（ChatGPT 订阅选择 **OpenAI Codex**，API Key 选择对应供应商），或在终端执行 `pi login` 直接复用凭证。
+1. **登录账号**：打开「设置 → 账号」登录模型供应商（ChatGPT 订阅选 **OpenAI Codex**，Gemini Ultra 订阅选 **Google AI Ultra plan**，API Key 选对应供应商），或在终端执行 `pi login` 直接复用凭证。
 2. **选择模型**：在「设置 → 模型」或面板底部下拉框切换模型（标有「视觉」的模型支持截图翻译、OCR 与公式识别）。启动或点击刷新会自动同步在线模型目录（`PI_OFFLINE=1` 时仅使用本地目录）。
 3. **授予 macOS 系统权限**（仅首次需要）：
    - **辅助功能**：用于选中翻译（升级应用后若权限失效，请在系统设置中先取消再重新勾选「琉璃」并重启）。

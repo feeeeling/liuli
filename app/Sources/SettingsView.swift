@@ -180,7 +180,7 @@ private struct AccountsSettingsTab: View {
             if state.isLoggingIn || !state.loginMessage.isEmpty || state.loginPrompt != nil {
                 loginBanner
             } else {
-                Text("ChatGPT 订阅请登录 OpenAI Codex。API Key 请登录 OpenAI。")
+                Text("ChatGPT 订阅请登录 OpenAI Codex；Gemini Ultra 订阅请登录 Google AI Ultra plan；API Key 请选对应供应商。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -223,6 +223,19 @@ private struct AccountsSettingsTab: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .textSelection(.enabled)
+                }
+            }
+            if !state.loginLinks.isEmpty {
+                HStack(spacing: 8) {
+                    ForEach(state.loginLinks) { link in
+                        if let url = URL(string: link.url) {
+                            Button(link.label) {
+                                NSWorkspace.shared.open(url)
+                            }
+                            .buttonStyle(.link)
+                            .font(.caption)
+                        }
+                    }
                 }
             }
             if let prompt = state.loginPrompt {
@@ -315,12 +328,13 @@ private struct AccountsSettingsTab: View {
 
     private func shortLoginLabel(_ provider: ProviderInfo) -> String {
         if provider.id == "openai-codex" { return "浏览器登录" }
+        if provider.id == "google-ai-ultra" { return "Google 登录" }
         return provider.loginLabel ?? "浏览器登录"
     }
 
     private var visibleProviders: [ProviderInfo] {
         let popular = [
-            "openai-codex", "openai", "anthropic", "xai", "google", "openrouter", "deepseek",
+            "openai-codex", "google-ai-ultra", "openai", "anthropic", "xai", "google", "openrouter", "deepseek",
         ]
         let query = providerQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let filtered = query.isEmpty

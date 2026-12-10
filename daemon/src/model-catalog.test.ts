@@ -14,7 +14,7 @@ test("live catalog discovers new models, bypasses freshness cache and coalesces 
   let requests = 0;
   let models: ReturnType<ModelRuntime["getModels"]> = [];
   const server = http.createServer((req, res) => {
-    assert.equal(req.url, "/api/models/providers/openai");
+    assert.equal(new URL(req.url ?? "/", "http://127.0.0.1").pathname, "/api/models/providers/openai");
     requests++;
     res.writeHead(200, {
       "Content-Type": "application/json",
@@ -90,4 +90,20 @@ test("unconfigured providers do not trigger network discovery", async () => {
     refresh: async () => { throw new Error("must not refresh"); },
   });
   assert.equal(await catalog.refresh(), undefined);
+});
+
+test("Google AI Ultra subscription OAuth provider and vision models are available", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "liuli-google-ultra-"));
+  const authPath = path.join(dir, "auth.json");
+  try {
+    const runtime = await ModelRuntime.create({ authPath, modelsPath: null });
+    const provider = runtime.getProviders().find((p) => p.id === "google-ai-ultra");
+    assert.ok(provider, "google-ai-ultra provider should be registered");
+    assert.ok(provider.auth.oauth, "google-ai-ultra should expose OAuth login");
+    const models = runtime.getModels("google-ai-ultra");
+    assert.ok(models.length > 0, "google-ai-ultra should include Gemini models");
+    assert.ok(models.some((m) => m.input.includes("image")), "google-ai-ultra models should support vision");
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });

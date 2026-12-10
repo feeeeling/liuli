@@ -76,6 +76,12 @@ struct LoginOption: Identifiable, Sendable {
     var description: String?
 }
 
+struct LoginLink: Identifiable, Sendable {
+    var id: String { url }
+    var label: String
+    var url: String
+}
+
 struct LoginSSEEvent: Sendable {
     var event: String
     var url: String?
@@ -83,12 +89,18 @@ struct LoginSSEEvent: Sendable {
     var message: String?
     var userCode: String?
     var verificationUri: String?
+    var links: [LoginLink]
     var prompt: LoginPrompt?
 
     static func parse(event: String, json: [String: Any]) -> LoginSSEEvent {
         let options = (json["options"] as? [[String: Any]] ?? []).compactMap { item -> LoginOption? in
             guard let id = item["id"] as? String, let label = item["label"] as? String else { return nil }
             return LoginOption(id: id, label: label, description: item["description"] as? String)
+        }
+        let links = (json["links"] as? [[String: Any]] ?? []).compactMap { item -> LoginLink? in
+            guard let url = item["url"] as? String, !url.isEmpty else { return nil }
+            let label = (item["label"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? url
+            return LoginLink(label: label, url: url)
         }
         let prompt: LoginPrompt? = event == "prompt"
             ? LoginPrompt(
@@ -106,6 +118,7 @@ struct LoginSSEEvent: Sendable {
             message: json["message"] as? String,
             userCode: json["userCode"] as? String,
             verificationUri: json["verificationUri"] as? String,
+            links: links,
             prompt: prompt
         )
     }

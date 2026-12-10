@@ -32,6 +32,7 @@ final class AppState {
     var isLoggingIn = false
     var apiKeyDraft = ""
     var loginURL = ""
+    var loginLinks: [LoginLink] = []
     var isSelectingRegion = false
     var accessibilityTrusted = false
     var screenRecordingTrusted = false
@@ -316,6 +317,7 @@ final class AppState {
         isLoggingIn = true
         loginMessage = "正在登录…"
         loginURL = ""
+        loginLinks = []
         loginPrompt = nil
         loginTask = Task { [weak self] in
             guard let self else { return }
@@ -334,6 +336,7 @@ final class AppState {
                 self.isLoggingIn = false
                 self.loginPrompt = nil
                 self.loginURL = ""
+                self.loginLinks = []
                 self.loginMessage = "已登录"
                 self.apiKeyDraft = ""
                 await self.refreshHealth()
@@ -363,6 +366,7 @@ final class AppState {
         isLoggingIn = false
         loginPrompt = nil
         loginURL = ""
+        loginLinks = []
         Task { await DaemonClient.shared.cancelLogin() }
     }
 
@@ -404,6 +408,9 @@ final class AppState {
             loginPrompt = event.prompt
         case "progress", "info":
             loginMessage = event.message ?? loginMessage
+            if !event.links.isEmpty {
+                loginLinks = event.links
+            }
         default:
             break
         }
