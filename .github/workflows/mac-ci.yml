@@ -35,4 +35,10 @@ jobs:
           make app
           ditto -c -k --keepParent dist/Liuli.app dist/check.zip
           ditto -x -k dist/check.zip dist/check
+          mv app/.build "$RUNNER_TEMP/liuli-build"
           scripts/check-macos-package.sh "$PWD/dist/check/Liuli.app"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-macos-arm64
+          path: dist/check.zip
+          if-no-files-found: error

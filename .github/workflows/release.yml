@@ -81,6 +81,7 @@ jobs:
       - name: Verify downloaded macOS app, formula rendering and daemon
         run: |
           ditto -x -k dist/download/Liuli-macos-arm64.zip dist/check
+          mv app/.build "$RUNNER_TEMP/liuli-build"
           scripts/check-macos-package.sh "$PWD/dist/check/Liuli.app"
   publish:
     needs: [windows-x64, macos-arm64]

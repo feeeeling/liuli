@@ -11,10 +11,7 @@ fi
 echo "Building 琉璃.app (debug)…"
 "$ROOT/scripts/build-swift.sh" debug
 
-BIN="$ROOT/app/.build/debug/Liuli"
-if [[ ! -x "$BIN" ]]; then
-  BIN="$ROOT/app/.build/arm64-apple-macosx/debug/Liuli"
-fi
+BIN="$(cat "$ROOT/app/.build/packaging/debug-binary")"
 if [[ ! -x "$BIN" ]]; then
   echo "Liuli debug binary not found" >&2
   exit 1

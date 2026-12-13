@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BIN="$ROOT/app/.build/release/Liuli"
-if [[ ! -x "$BIN" ]]; then
-  BIN="$ROOT/app/.build/debug/Liuli"
-fi
+BIN="$(cat "$ROOT/app/.build/packaging/release-binary")"
 if [[ ! -x "$BIN" ]]; then
   echo "Liuli binary not found. Run: make app" >&2
   exit 1
