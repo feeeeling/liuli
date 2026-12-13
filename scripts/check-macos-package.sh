@@ -5,7 +5,14 @@ resources="$app/Contents/Resources"
 codesign --verify "$app"
 [[ -x "$app/Contents/MacOS/Liuli" && -f "$resources/daemon/index.mjs" ]]
 [[ -n "$(find "$resources/SwiftMath_SwiftMath.bundle" -name latinmodern-math.otf -print -quit)" ]]
-"$app/Contents/MacOS/Liuli" --verify-formula
+binary="$app/Contents/MacOS/Liuli"
+xcrun vtool -show-build "$binary"
+imports="$(nm -m -u "$binary")"
+if grep -E 'external _OBJC_CLASS_.*(SCScreenshotConfiguration|SCScreenshotOutput|NSGlassEffectView) ' <<<"$imports" | grep -v 'weak external'; then
+  echo 'Unexpected required macOS 26 class on macOS 15' >&2
+  exit 1
+fi
+"$binary" --verify-formula
 if [[ -x "$resources/runtime/node" ]]; then
   LIULI_DAEMON_DIR="$resources/daemon" "$resources/runtime/node" --test daemon/scripts/smoke.test.mjs
 else
