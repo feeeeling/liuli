@@ -239,18 +239,6 @@ enum ScreenCapture {
 
     /// Screenshot-only APIs. Do not use SCStreamConfiguration — that path can prompt for system audio / microphone.
     private static func captureStill(_ quartz: CGRect, size: CGSize) async -> NSImage? {
-        if #available(macOS 26.0, *) {
-            do {
-                let config = SCScreenshotConfiguration()
-                config.showsCursor = false
-                let output = try await SCScreenshotManager.captureScreenshot(rect: quartz, configuration: config)
-                if let cgImage = output.sdrImage {
-                    return NSImage(cgImage: cgImage, size: size)
-                }
-            } catch {
-                NSLog("[liuli] SCScreenshotConfiguration: \(error)")
-            }
-        }
         if #available(macOS 15.2, *) {
             do {
                 let cgImage = try await SCScreenshotManager.captureImage(in: quartz)
@@ -282,23 +270,12 @@ enum ScreenCapture {
             ).integral
             let exclude = content.windows.filter { excludingWindowNumbers.contains(Int($0.windowID)) }
             let filter = SCContentFilter(display: display, excludingWindows: exclude)
-            if #available(macOS 26.0, *) {
-                let shot = SCScreenshotConfiguration()
-                shot.showsCursor = false
-                shot.sourceRect = source
-                let scale = max(screen.backingScaleFactor, 1)
-                shot.width = max(Int((source.width * scale).rounded()), 1)
-                shot.height = max(Int((source.height * scale).rounded()), 1)
-                let output = try await SCScreenshotManager.captureScreenshot(contentFilter: filter, configuration: shot)
-                if let cgImage = output.sdrImage {
-                    return NSImage(cgImage: cgImage, size: NSSize(width: source.width, height: source.height))
-                }
-            }
+            // Use the still-image API shared by macOS 15 and later. Xcode 26.3
+            // can emit required imports for the newer screenshot classes even
+            // behind an availability check, preventing launch on macOS 15.
             let config = SCStreamConfiguration()
             config.capturesAudio = false
-            if #available(macOS 15.0, *) {
-                config.captureMicrophone = false
-            }
+            config.captureMicrophone = false
             let scale = max(screen.backingScaleFactor, 1)
             config.sourceRect = source
             config.width = max(Int((source.width * scale).rounded()), 1)
