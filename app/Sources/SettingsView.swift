@@ -146,14 +146,14 @@ private struct ModelsSettingsTab: View {
                     Text("先到「账号」登录一个供应商。")
                         .foregroundStyle(.secondary)
                 } else {
-                    Picker("模型", selection: Bindable(state).selectedModelID) {
+                    Picker("模型", selection: Binding(
+                        get: { state.selectedModelID },
+                        set: { id in Task { await state.applyModel(id) } }
+                    )) {
                         ForEach(state.models, id: \.qualifiedID) { model in
                             Text("\(model.provider) / \(model.name)\(model.vision ? " · 视觉" : "")")
                                 .tag(model.qualifiedID)
                         }
-                    }
-                    .onChange(of: state.selectedModelID) { _, id in
-                        Task { await state.applyModel(id) }
                     }
                 }
                 LabeledContent("状态") {
@@ -172,6 +172,7 @@ private struct ModelsSettingsTab: View {
 private struct AccountsSettingsTab: View {
     @Environment(AppState.self) private var state
     @State private var loginProviderID: String?
+    @State private var keyDraft = ""
     @State private var providerQuery = ""
     @State private var showAllProviders = false
 
@@ -202,6 +203,11 @@ private struct AccountsSettingsTab: View {
         }
         .padding(16)
         .task { await state.refreshCatalog() }
+        .onChange(of: loginProviderID) { _, _ in keyDraft = "" }
+        .onChange(of: state.isLoggingIn) { _, active in
+            if active { loginProviderID = nil; keyDraft = "" }
+        }
+        .onDisappear { loginProviderID = nil; keyDraft = "" }
     }
 
     @ViewBuilder
@@ -286,16 +292,16 @@ private struct AccountsSettingsTab: View {
             }
         }
         if loginProviderID == provider.id {
-            SecureField("API Key", text: Bindable(state).apiKeyDraft)
+            SecureField("API Key", text: $keyDraft)
             HStack {
                 Button("登录") {
-                    state.login(providerId: provider.id, type: .apiKey, apiKey: state.apiKeyDraft)
+                    state.login(providerId: provider.id, type: .apiKey, apiKey: keyDraft)
                     loginProviderID = nil
                 }
-                .disabled(state.apiKeyDraft.isEmpty)
+                .disabled(keyDraft.isEmpty)
                 Button("取消") {
                     loginProviderID = nil
-                    state.apiKeyDraft = ""
+                    keyDraft = ""
                 }
             }
         }
@@ -315,12 +321,12 @@ private struct AccountsSettingsTab: View {
                     .controlSize(.small)
                 }
             } else if prompt.type == "secret" {
-                SecureField(prompt.placeholder ?? "", text: Bindable(state).apiKeyDraft)
-                Button("继续") { state.answerLogin(state.apiKeyDraft) }
+                SecureField(prompt.placeholder ?? "", text: Bindable(state).promptDraft)
+                Button("继续") { state.answerLogin(state.promptDraft) }
                     .controlSize(.small)
             } else {
-                TextField(prompt.placeholder ?? "授权码或回调 URL", text: Bindable(state).apiKeyDraft)
-                Button("继续") { state.answerLogin(state.apiKeyDraft) }
+                TextField(prompt.placeholder ?? "授权码或回调 URL", text: Bindable(state).promptDraft)
+                Button("继续") { state.answerLogin(state.promptDraft) }
                     .controlSize(.small)
             }
         }
@@ -410,8 +416,7 @@ private struct PrivacySettingsTab: View {
             }
             Section("历史") {
                 Button("清空翻译历史") {
-                    HistoryStore().clear()
-                    state.history = []
+                    state.clearHistory()
                 }
             }
         }

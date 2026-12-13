@@ -4,67 +4,58 @@ import Foundation
 @MainActor
 enum DaemonProcess {
     private static var process: Process?
-    private static var token = UUID().uuidString
-
-    static var currentToken: String { token }
+    private static var generation = 0
 
     static func ensureStarted() async {
-        token = UUID().uuidString
-        await DaemonClient.shared.setToken(token)
-        if await ping() { return }
-        reclaimPort()
-        launch()
-        for _ in 0 ..< 40 {
-            try? await Task.sleep(for: .milliseconds(250))
-            if await ping() { return }
-        }
-    }
-
-    static func restart() async {
-        process?.terminate()
-        process = nil
-        token = UUID().uuidString
-        await DaemonClient.shared.setToken(token)
-        reclaimPort()
-        launch()
-        for _ in 0 ..< 40 {
-            try? await Task.sleep(for: .milliseconds(250))
-            if await ping() { return }
-        }
+        if process?.isRunning == true { return }
+        await restart()
     }
 
     static func stop() {
-        process?.terminate()
+        generation += 1
+        if let child = process, child.isRunning { child.terminate() }
         process = nil
     }
 
-    private static func ping() async -> Bool {
-        (try? await DaemonClient.shared.health()) != nil
-    }
-
-    private static func reclaimPort() {
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
-        task.arguments = ["-nP", "-iTCP:17891", "-sTCP:LISTEN", "-t"]
-        let pipe = Pipe()
-        task.standardOutput = pipe
-        task.standardError = FileHandle.nullDevice
-        do {
-            try task.run()
-            task.waitUntilExit()
-        } catch {
+    static func restart() async {
+        stop()
+        let attempt = generation
+        let client = DaemonClient.shared
+        let env = ProcessInfo.processInfo.environment
+        await client.disconnect()
+        guard generation == attempt else { return }
+        if let external = env["LIULI_URL"], let url = URL(string: external) {
+            await client.connect(to: url, token: env["LIULI_TOKEN"] ?? "")
             return
         }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        let text = String(data: data, encoding: .utf8) ?? ""
-        for line in text.split(whereSeparator: \.isNewline) {
-            guard let pid = pid_t(line), pid > 1 else { continue }
-            kill(pid, SIGTERM)
+        let token = UUID().uuidString
+        let directory = FileManager.default.temporaryDirectory.appending(path: "Liuli-\(UUID())")
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                     attributes: [.posixPermissions: 0o700])
+        } catch { return }
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let ready = directory.appending(path: "port")
+        launch(token: token, ready: ready)
+        guard let child = process else { return }
+        for _ in 0 ..< 300 {
+            guard generation == attempt, child.isRunning else { return }
+            if let line = try? String(contentsOf: ready, encoding: .utf8), line.hasSuffix("\n"),
+               let port = UInt16(line.dropLast()), port > 0,
+               let url = URL(string: "http://127.0.0.1:\(port)") {
+                await client.connect(to: url, token: token)
+                if (try? await client.health()) != nil { return }
+            }
+            if Task.isCancelled { break }
+            try? await Task.sleep(for: .milliseconds(100))
         }
-        usleep(250_000)
+        if generation == attempt {
+            stop()
+            await client.disconnect()
+        }
     }
 
-    private static func launch() {
+    private static func launch(token: String, ready: URL) {
         guard let node = NodeLocator.nodeURL(),
               let daemonDir = NodeLocator.daemonDirectory()
         else { return }
@@ -93,6 +84,8 @@ enum DaemonProcess {
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = NodeLocator.expandedPATH()
         env["LIULI_TOKEN"] = token
+        env["LIULI_PORT"] = env["LIULI_PORT"] ?? "0"
+        env["LIULI_READY_FILE"] = ready.path
         env["NODE_USE_ENV_PROXY"] = "1"
         env["NO_PROXY"] = env["NO_PROXY"] ?? "127.0.0.1,localhost,::1"
         for (key, value) in ProxyDiscovery.environment() {
@@ -101,14 +94,16 @@ enum DaemonProcess {
             }
         }
         child.environment = env
-        let logs = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first?
-            .appending(path: "Logs/Liuli")
+        let logs = env["LIULI_LOG_DIR"].map { URL(fileURLWithPath: $0) }
+            ?? FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first?
+                .appending(path: "Logs/Liuli")
         if let logs {
             try? FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
             let file = logs.appending(path: "daemon.log")
             FileManager.default.createFile(atPath: file.path, contents: nil)
-            child.standardOutput = try? FileHandle(forWritingTo: file)
-            child.standardError = try? FileHandle(forWritingTo: file)
+            let handle = try? FileHandle(forWritingTo: file)
+            child.standardOutput = handle
+            child.standardError = handle
         }
         do {
             try child.run()

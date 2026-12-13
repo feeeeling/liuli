@@ -1,7 +1,24 @@
 import AppKit
 import SwiftUI
+import SwiftMath
 
 @main
+enum EntryPoint {
+    @MainActor
+    static func main() {
+        if CommandLine.arguments.dropFirst().first == "--verify-formula" {
+            let label = MTMathUILabel()
+            label.latex = LatexSanitize.forPreview(#"$$\frac{1}{2} + x^2$$"#)
+            guard label.error == nil, label.fittingSize.width > 0, label.fittingSize.height > 0 else {
+                exit(1)
+            }
+            print("SwiftMath formula layout OK")
+            return
+        }
+        LiuliApp.main()
+    }
+}
+
 struct LiuliApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
 

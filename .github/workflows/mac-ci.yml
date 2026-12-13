@@ -1,10 +1,10 @@
 name: macOS client
 on:
   push:
-    branches: [main]
-    paths: ['app/**', '.github/workflows/mac-ci.yml']
+    branches: [main, 'codex/**']
+    paths: ['app/**', 'scripts/*.sh', 'scripts/tests/**', 'install.sh', 'Makefile', '.github/workflows/mac-ci.yml']
   pull_request:
-    paths: ['app/**', '.github/workflows/mac-ci.yml']
+    paths: ['app/**', 'scripts/*.sh', 'scripts/tests/**', 'install.sh', 'Makefile', '.github/workflows/mac-ci.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -20,7 +20,19 @@ jobs:
       - uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: latest-stable
-      - name: Test clipboard core and compile native UI
-        run: swift test --package-path app
-      - name: Build release client
-        run: swift build --package-path app -c release --product Liuli
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Test native client, protocol, daemon lifecycle and installer
+        run: |
+          bash scripts/test-install.sh
+          python3 scripts/tests/mac-regression.py
+          swift test --package-path app
+      - name: Build and verify the packaged client
+        run: |
+          npm --prefix daemon ci --no-audit --no-fund
+          scripts/vendor-node.sh
+          make app
+          ditto -c -k --keepParent dist/Liuli.app dist/check.zip
+          ditto -x -k dist/check.zip dist/check
+          scripts/check-macos-package.sh "$PWD/dist/check/Liuli.app"

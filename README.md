@@ -171,7 +171,7 @@ make dev          # 构建 debug .app 并启动（不要直接 swift run）
 
 | 变量 | 说明 |
 | :--- | :--- |
-| `LIULI_PORT` | 守护进程端口（macOS 默认 `17891`；Windows 桌面版自动使用空闲端口） |
+| `LIULI_PORT` | 守护进程端口（独立启动默认 `17891`，两端桌面版默认自动使用空闲端口） |
 | `LIULI_HTTP_PROXY` | 手动指定 HTTP(S) 代理（优先于环境代理、系统静态代理与本地常见混合端口） |
 | `LIULI_MODEL` | 启动时指定的模型 ID，例如 `openai-codex/gpt-5.4` |
 | `LIULI_FORCE_FROSTED` | 设为 `1` 可在 macOS 26 Tahoe 上预览 macOS 15–25 磨砂玻璃降级效果 |

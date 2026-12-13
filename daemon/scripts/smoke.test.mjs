@@ -7,7 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-const daemonDir = fileURLToPath(new URL("../", import.meta.url));
+const daemonDir = process.env.LIULI_DAEMON_DIR || fileURLToPath(new URL("../", import.meta.url));
 
 async function bounded(promise, message, timeout = 20_000) {
   let timer;
@@ -47,7 +47,7 @@ async function launch(t, overrides = {}) {
     process.on("message", (message) => {
       if (message === "shutdown") process.emit("SIGINT");
     });
-    await import("./dist/index.mjs");
+    await import(${JSON.stringify(process.env.LIULI_DAEMON_DIR ? "./index.mjs" : "./dist/index.mjs")});
   `], { cwd: daemonDir, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe", "ipc"] });
   const exited = new Promise((resolve) => {
     child.once("error", (error) => { readyReject(error); resolve({ code: -1 }); });

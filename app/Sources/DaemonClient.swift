@@ -26,7 +26,7 @@ enum DaemonError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .unreachable: "无法连接守护进程（127.0.0.1:17891）"
+        case .unreachable: "无法连接守护进程"
         case .http(let code): "守护进程返回 HTTP \(code)"
         case .server(let message): message
         case .invalidResponse: "守护进程响应无效"
@@ -56,6 +56,7 @@ actor DaemonClient {
         var mode: TaskMode
         var action: String = "task"
         var keepSession: Bool = false
+        var conversationId: String?
         var text: String?
         var context: String?
         var reading: String?
@@ -65,14 +66,33 @@ actor DaemonClient {
         var targetLang: String
     }
 
-    private var token: String = ProcessInfo.processInfo.environment["LIULI_TOKEN"] ?? ""
+    private var token = ""
+    private var endpoint: URL?
 
-    func setToken(_ value: String) {
-        token = value
+    func connect(to url: URL, token: String) {
+        endpoint = url
+        self.token = token
     }
 
-    private var baseURL: URL {
-        URL(string: ProcessInfo.processInfo.environment["LIULI_URL"] ?? "http://127.0.0.1:17891")!
+    func disconnect() {
+        endpoint = nil
+        token = ""
+    }
+
+    private func requestFor(_ path: String) throws -> URLRequest {
+        guard let endpoint else { throw DaemonError.unreachable }
+        return URLRequest(url: endpoint.appending(path: path))
+    }
+
+    private func sendChecked(_ request: URLRequest) async throws {
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw DaemonError.invalidResponse }
+        guard (200 ..< 300).contains(http.statusCode) else {
+            if let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String {
+                throw DaemonError.server(message)
+            }
+            throw DaemonError.http(http.statusCode)
+        }
     }
 
     private func applyAuth(_ request: inout URLRequest) {
@@ -82,7 +102,7 @@ actor DaemonClient {
     }
 
     func health() async throws -> DaemonHealth {
-        var request = URLRequest(url: baseURL.appending(path: "/health"))
+        var request = try requestFor("/health")
         request.timeoutInterval = 2
         applyAuth(&request)
         let (data, response) = try await session.data(for: request)
@@ -93,7 +113,7 @@ actor DaemonClient {
     }
 
     func providers() async throws -> [ProviderInfo] {
-        var request = URLRequest(url: baseURL.appending(path: "/v1/providers"))
+        var request = try requestFor("/v1/providers")
         request.timeoutInterval = 8
         applyAuth(&request)
         let (data, response) = try await session.data(for: request)
@@ -104,7 +124,7 @@ actor DaemonClient {
     }
 
     func models() async throws -> ModelsResponse {
-        var request = URLRequest(url: baseURL.appending(path: "/v1/models"))
+        var request = try requestFor("/v1/models")
         request.timeoutInterval = 20
         applyAuth(&request)
         let (data, response) = try await session.data(for: request)
@@ -115,7 +135,7 @@ actor DaemonClient {
     }
 
     func setModel(_ id: String) async throws -> DaemonHealth {
-        var request = URLRequest(url: baseURL.appending(path: "/v1/model"))
+        var request = try requestFor("/v1/model")
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(["id": id])
@@ -129,27 +149,27 @@ actor DaemonClient {
     }
 
     func logout(providerId: String) async throws {
-        var request = URLRequest(url: baseURL.appending(path: "/v1/auth/logout"))
+        var request = try requestFor("/v1/auth/logout")
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(["providerId": providerId])
         request.timeoutInterval = 10
         applyAuth(&request)
-        _ = try await session.data(for: request)
+        try await sendChecked(request)
     }
 
     func answerPrompt(id: String, value: String) async throws {
-        var request = URLRequest(url: baseURL.appending(path: "/v1/auth/answer"))
+        var request = try requestFor("/v1/auth/answer")
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(["id": id, "value": value])
         request.timeoutInterval = 5
         applyAuth(&request)
-        _ = try await session.data(for: request)
+        try await sendChecked(request)
     }
 
     func cancelLogin() async {
-        var request = URLRequest(url: baseURL.appending(path: "/v1/auth/cancel"))
+        guard var request = try? requestFor("/v1/auth/cancel") else { return }
         request.httpMethod = "POST"
         request.timeoutInterval = 2
         applyAuth(&request)
@@ -157,15 +177,20 @@ actor DaemonClient {
     }
 
     func abort() async {
-        var request = URLRequest(url: baseURL.appending(path: "/v1/abort"))
+        guard var request = try? requestFor("/v1/abort") else { return }
         request.httpMethod = "POST"
         request.timeoutInterval = 2
         applyAuth(&request)
         _ = try? await session.data(for: request)
     }
 
-    func stream(_ task: TaskRequest, onDelta: @escaping @Sendable (String) async -> Void) async throws {
-        var request = URLRequest(url: baseURL.appending(path: "/v1/task"))
+    func completedText(_ task: TaskRequest) async throws -> String {
+        try await stream(task) { _ in }
+    }
+
+    @discardableResult
+    func stream(_ task: TaskRequest, onDelta: @escaping @Sendable (String) async -> Void) async throws -> String {
+        var request = try requestFor("/v1/task")
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
@@ -176,6 +201,7 @@ actor DaemonClient {
             "keepSession": task.keepSession,
             "targetLang": task.targetLang,
         ]
+        if let id = task.conversationId { payload["conversationId"] = id }
         if let text = task.text { payload["text"] = text }
         if let context = task.context { payload["context"] = context }
         if let reading = task.reading { payload["reading"] = reading }
@@ -187,7 +213,8 @@ actor DaemonClient {
         applyAuth(&request)
 
         let (bytes, response) = try await session.bytes(for: request)
-        if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
+        guard let http = response as? HTTPURLResponse else { throw DaemonError.invalidResponse }
+        if !(200 ..< 300).contains(http.statusCode) {
             throw await daemonHTTPError(status: http.statusCode, bytes: bytes)
         }
         var assembled = ""
@@ -199,18 +226,18 @@ actor DaemonClient {
                     await onDelta(text)
                 }
             case "done":
-                if let text = json["text"] as? String, !text.isEmpty, assembled.isEmpty {
-                    await onDelta(text)
+                guard let text = json["text"] as? String, text.hasPrefix(assembled) else {
+                    throw DaemonError.invalidResponse
                 }
+                if text != assembled { await onDelta(String(text.dropFirst(assembled.count))) }
+                assembled = text
             case "error":
                 throw DaemonError.server((json["message"] as? String) ?? "daemon error")
             default:
                 break
             }
         }
-        if assembled.isEmpty {
-            // Last event may have been skipped; nothing to do.
-        }
+        return assembled
     }
 
     func login(
@@ -219,7 +246,7 @@ actor DaemonClient {
         apiKey: String?,
         onEvent: @escaping @Sendable (LoginSSEEvent) async throws -> Void
     ) async throws {
-        var request = URLRequest(url: baseURL.appending(path: "/v1/auth/login"))
+        var request = try requestFor("/v1/auth/login")
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
@@ -227,18 +254,22 @@ actor DaemonClient {
             "providerId": providerId,
             "type": type.rawValue,
         ]
-        if let apiKey { body["apiKey"] = apiKey }
+        if type == .apiKey, let apiKey { body["apiKey"] = apiKey }
         request.httpBody = try JSONEncoder().encode(body)
         request.timeoutInterval = 600
         applyAuth(&request)
 
         let (bytes, response) = try await session.bytes(for: request)
-        if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
+        guard let http = response as? HTTPURLResponse else { throw DaemonError.invalidResponse }
+        if !(200 ..< 300).contains(http.statusCode) {
             throw DaemonError.http(http.statusCode)
         }
         try await consumeSSE(bytes) { event, json in
             if event == "error" {
                 throw DaemonError.server((json["message"] as? String) ?? "login failed")
+            }
+            if event == "done", json["providerId"] as? String != providerId {
+                throw DaemonError.invalidResponse
             }
             try await onEvent(LoginSSEEvent.parse(event: event, json: json))
         }
@@ -259,6 +290,14 @@ actor DaemonClient {
     ) async throws {
         var event = "message"
         var dataLines: [String] = []
+        var completed = false
+
+        func dispatch(_ pending: (String, String), on client: isolated DaemonClient) async throws {
+            let (name, body) = pending
+            guard !completed, let json = sseJSONObject(body) else { throw DaemonError.invalidResponse }
+            try await handle(name, json)
+            completed = name == "done"
+        }
 
         func takePending() -> (String, String)? {
             guard !dataLines.isEmpty else {
@@ -296,11 +335,7 @@ actor DaemonClient {
                 }
                 let line = String(decoding: lineBytes, as: UTF8.self)
                 lineBytes.removeAll(keepingCapacity: true)
-                if let (eventName, pending) = feedLine(line),
-                   let json = sseJSONObject(pending)
-                {
-                    try await handle(eventName, json)
-                }
+                if let pending = feedLine(line) { try await dispatch(pending, on: self) }
             } else {
                 lineBytes.append(byte)
             }
@@ -310,17 +345,11 @@ actor DaemonClient {
                 lineBytes.removeLast()
             }
             let line = String(decoding: lineBytes, as: UTF8.self)
-            if let (eventName, pending) = feedLine(line),
-               let json = sseJSONObject(pending)
-            {
-                try await handle(eventName, json)
-            }
+            if let pending = feedLine(line) { try await dispatch(pending, on: self) }
         }
-        if let (eventName, pending) = takePending(),
-           let json = sseJSONObject(pending)
-        {
-            try await handle(eventName, json)
-        }
+        if let pending = takePending() { try await dispatch(pending, on: self) }
+        try Task.checkCancellation()
+        guard completed else { throw DaemonError.server("连接已中断，请重试") }
     }
 }
 

@@ -44,15 +44,37 @@ ensure_pi() {
 }
 
 install_app() {
-  local app_src="$1"
-  local had_existing=0
-  [[ -d "$DEST/Liuli.app" ]] && had_existing=1
-  osascript -e 'tell application id "app.liuli.desktop" to quit' >/dev/null 2>&1 || true
-  pkill -x Liuli >/dev/null 2>&1 || true
-  sleep 0.3
-  mkdir -p "$DEST"
-  rm -rf "$DEST/Liuli.app"
-  ditto "$app_src" "$DEST/Liuli.app"
+  local app_src="$1" stage candidate had_existing=0
+  mkdir -p "$DEST" || return 1
+  stage="$(mktemp -d "$DEST/.liuli-upgrade.XXXXXXXX")" || return 1
+  candidate="$stage/Liuli.app"
+  if ! ditto "$app_src" "$candidate" ||
+     [[ ! -x "$candidate/Contents/MacOS/Liuli" ||
+        ! -s "$candidate/Contents/Info.plist" ||
+        ! -s "$candidate/Contents/Resources/daemon/index.mjs" ||
+        ! -d "$candidate/Contents/Resources/SwiftMath_SwiftMath.bundle" ]]; then
+    echo "安装包复制失败或资源不完整，已保留原版本。" >&2
+    rm -rf "$stage"
+    return 1
+  fi
+  if [[ -e "$DEST/Liuli.app" ]]; then
+    had_existing=1
+    osascript -e 'tell application id "app.liuli.desktop" to quit' >/dev/null 2>&1 || true
+    sleep 0.3
+    if ! mv "$DEST/Liuli.app" "$stage/previous.app"; then
+      rm -rf "$stage"
+      return 1
+    fi
+  fi
+  if ! mv "$candidate" "$DEST/Liuli.app"; then
+    if [[ "$had_existing" == "1" ]] && ! mv "$stage/previous.app" "$DEST/Liuli.app"; then
+      echo "恢复失败，旧版本保留在 $stage/previous.app" >&2
+      return 1
+    fi
+    rm -rf "$stage"
+    return 1
+  fi
+  rm -rf "$stage"
   xattr -dr com.apple.quarantine "$DEST/Liuli.app" 2>/dev/null || true
   if codesign -dv "$DEST/Liuli.app" 2>&1 | grep -q 'Signature=adhoc'; then
     /usr/bin/tccutil reset Accessibility app.liuli.desktop >/dev/null 2>&1 || true
@@ -89,14 +111,15 @@ PY
 )" || return 1
   [[ -n "$url" ]] || return 1
   echo "下载 $url"
-  tmp="$(mktemp -d)"
+  tmp="$(mktemp -d)" || return 2
   zip="$tmp/Liuli.zip"
-  curl -fL --progress-bar -o "$zip" "$url"
-  ditto -x -k "$zip" "$tmp"
-  local extracted
-  extracted="$(find "$tmp" -name 'Liuli.app' -type d -print -quit)"
-  [[ -d "$extracted" ]] || return 1
-  install_app "$extracted"
+  if ! curl -fL --progress-bar -o "$zip" "$url" ||
+     ! ditto -x -k "$zip" "$tmp" ||
+     [[ ! -x "$tmp/Liuli.app/Contents/Resources/runtime/node" ]] ||
+     ! install_app "$tmp/Liuli.app"; then
+    rm -rf "$tmp"
+    return 2
+  fi
   rm -rf "$tmp"
 }
 
@@ -137,20 +160,27 @@ build_from_source() {
   install_app "$SRC/dist/Liuli.app"
 }
 
-if [[ "$FROM_SOURCE" != "1" ]] && download_release; then
-  echo "已使用预编译包（跳过本地编译）。"
-else
+main() {
   if [[ "$FROM_SOURCE" == "1" ]]; then
     echo "LIULI_FROM_SOURCE=1，从源码编译。"
-  else
+    build_from_source
+  elif download_release; then
+    echo "已使用预编译包（跳过本地编译）。"
+  elif [[ "$?" == "1" ]]; then
     echo "没有可用的 Release，改为源码编译（较慢）。"
+    build_from_source
+  else
+    echo "下载或安装失败，请重试。" >&2
+    return 1
   fi
-  build_from_source
+  ensure_pi
+  echo
+  echo "首次请在系统设置里打开：辅助功能、屏幕录制。"
+  echo "模型登录：打开琉璃设置 → 账号，或运行 pi login。"
+  open "$DEST/Liuli.app"
+}
+
+# Support both a downloaded script and curl | bash.
+if [[ "${BASH_SOURCE[0]:-}" == "$0" || -z "${BASH_SOURCE[0]:-}" ]]; then
+  main
 fi
-
-ensure_pi
-
-echo
-echo "首次请在系统设置里打开：辅助功能、屏幕录制。"
-echo "模型登录：打开琉璃设置 → 账号，或运行 pi login。"
-open "$DEST/Liuli.app"

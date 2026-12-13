@@ -30,7 +30,8 @@ final class AppState {
     var loginPrompt: LoginPrompt?
     var loginMessage = ""
     var isLoggingIn = false
-    var apiKeyDraft = ""
+    var promptDraft = ""
+    private var conversationID = UUID().uuidString
     var loginURL = ""
     var loginLinks: [LoginLink] = []
     var isSelectingRegion = false
@@ -173,12 +174,13 @@ final class AppState {
     }
 
     private func cancelStream(abortDaemon: Bool = true) {
+        let hadStream = isStreaming
         streamGeneration += 1
         streamTask?.cancel()
         streamTask = nil
         isStreaming = false
         streamingFollowUp = false
-        if abortDaemon {
+        if abortDaemon && hadStream {
             Task { await DaemonClient.shared.abort() }
         }
     }
@@ -315,13 +317,18 @@ final class AppState {
     }
 
     func applyModel(_ id: String) async {
-        selectedModelID = id
-        persist()
         do {
             let health = try await DaemonClient.shared.setModel(id)
             modelName = [health.provider, health.model].compactMap { $0 }.joined(separator: "/")
+            selectedModelID = modelName
+            persist()
             status = health.ok ? "已连接 \(modelName)" : (health.error ?? status)
         } catch {
+            if let current = try? await DaemonClient.shared.health(), current.ok {
+                modelName = [current.provider, current.model].compactMap { $0 }.joined(separator: "/")
+                selectedModelID = modelName
+                persist()
+            }
             lastError = error.localizedDescription
         }
     }
@@ -330,6 +337,7 @@ final class AppState {
         loginGeneration += 1
         let token = loginGeneration
         loginTask?.cancel()
+        promptDraft = ""
         isLoggingIn = true
         loginMessage = "正在登录…"
         loginURL = ""
@@ -354,7 +362,7 @@ final class AppState {
                 self.loginURL = ""
                 self.loginLinks = []
                 self.loginMessage = "已登录"
-                self.apiKeyDraft = ""
+                self.promptDraft = ""
                 await self.refreshHealth()
             } catch is CancellationError {
                 guard self.loginGeneration == token else { return }
@@ -362,6 +370,8 @@ final class AppState {
             } catch {
                 guard self.loginGeneration == token else { return }
                 self.isLoggingIn = false
+                self.promptDraft = ""
+                self.loginPrompt = nil
                 self.loginMessage = error.localizedDescription
             }
         }
@@ -369,15 +379,24 @@ final class AppState {
 
     func answerLogin(_ value: String) {
         guard let prompt = loginPrompt else { return }
+        let token = loginGeneration
+        promptDraft = ""
         loginPrompt = nil
         Task {
-            try? await DaemonClient.shared.answerPrompt(id: prompt.id, value: value)
+            do {
+                try await DaemonClient.shared.answerPrompt(id: prompt.id, value: value)
+            } catch {
+                guard token == loginGeneration, isLoggingIn, loginPrompt == nil else { return }
+                loginPrompt = prompt
+                loginMessage = error.localizedDescription
+            }
         }
     }
 
     func cancelLogin() {
         loginGeneration += 1
         loginTask?.cancel()
+        promptDraft = ""
         loginTask = nil
         isLoggingIn = false
         loginPrompt = nil
@@ -421,6 +440,7 @@ final class AppState {
                 openBrowser(url)
             }
         case "prompt":
+            promptDraft = ""
             loginPrompt = event.prompt
         case "progress", "info":
             loginMessage = event.message ?? loginMessage
@@ -438,6 +458,7 @@ final class AppState {
         followUpMessages = []
         streamingFollowUp = false
         canContinueSession = false
+        conversationID = UUID().uuidString
         readingSnapshot = ReadingSnapshot()
     }
 
@@ -485,6 +506,7 @@ final class AppState {
             mode: mode,
             action: action,
             keepSession: canContinueSession,
+            conversationId: conversationID,
             text: text,
             context: context.isEmpty ? nil : context,
             reading: readingSnapshot.formatted().isEmpty ? nil : readingSnapshot.formatted(),
@@ -596,30 +618,29 @@ final class AppState {
     }
 
     private func silentOCRAsync() async {
+        guard !isSelectingRegion else { return }
         needsKeyWindow = false
         hideIfAllowed()
         guard let image = await captureRegion(showErrorPanel: false) else { return }
+        var copy = OCRCopy()
         let draft = VisionOCR.recognize(image)
-        if !draft.isEmpty {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(draft, forType: .string)
-            Toast.show("已复制（本地 OCR）")
+        if copy.publish(draft) { Toast.show("已复制（本地 OCR）") }
+        guard enhanceSilentOCR, let jpeg = ScreenCapture.jpegBase64(image) else { return }
+        let id = UUID().uuidString
+        let request = DaemonClient.TaskRequest(
+            id: id, mode: .ocr, conversationId: id, text: draft.isEmpty ? nil : draft,
+            imageBase64: jpeg, mimeType: "image/jpeg", targetLang: targetLang.rawValue
+        )
+        do {
+            // A background task must never consume another panel's partial output.
+            let result = try await DaemonClient.shared.completedText(request)
+            guard !result.isEmpty else { return }
+            record(HistoryEntry(id: id, timestamp: Date(), mode: .ocr, source: draft,
+                                result: result, targetLang: request.targetLang))
+            if copy.publish(result) { Toast.show("已精修并复制") }
+        } catch {
+            if draft.isEmpty { Toast.show("OCR 未完成") }
         }
-        let expectedChangeCount = NSPasteboard.general.changeCount
-        guard enhanceSilentOCR else { return }
-        screenshot = image
-        sourceText = draft
-        mode = .ocr
-        await runCurrentTask(recordHistory: true)
-        if !resultText.isEmpty,
-           NSPasteboard.general.changeCount == expectedChangeCount
-            || (!draft.isEmpty && NSPasteboard.general.string(forType: .string) == draft)
-        {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(resultText, forType: .string)
-            Toast.show("已精修并复制")
-        }
-        hideIfAllowed()
     }
 
     private func captureRegion(showErrorPanel: Bool = true) async -> NSImage? {
@@ -648,7 +669,23 @@ final class AppState {
         return nil
     }
 
-    private func runCurrentTask(recordHistory: Bool = true) async {
+    private func record(_ entry: HistoryEntry) {
+        if let first = history.first, first.mode == entry.mode,
+           first.source == entry.source, first.result == entry.result { return }
+        history.insert(entry, at: 0)
+        history = Array(history.prefix(HistoryStore.limit))
+        do { try historyStore.save(history) }
+        catch { lastError = "翻译历史保存失败" }
+    }
+
+    func clearHistory() {
+        do {
+            try historyStore.clear()
+            history = []
+        } catch { lastError = "翻译历史清空失败" }
+    }
+
+    private func runCurrentTask() async {
         cancelStream(abortDaemon: false)
         let token = streamGeneration
         await DaemonClient.shared.abort()
@@ -658,9 +695,11 @@ final class AppState {
         followUpMessages = []
         streamingFollowUp = false
         canContinueSession = false
+        conversationID = UUID().uuidString
         let request = DaemonClient.TaskRequest(
             id: UUID().uuidString,
             mode: mode,
+            conversationId: conversationID,
             text: sourceText.isEmpty ? nil : sourceText,
             imageBase64: screenshot.flatMap { ScreenCapture.jpegBase64($0) },
             mimeType: screenshot == nil ? nil : "image/jpeg",
@@ -697,25 +736,11 @@ final class AppState {
                 self.isStreaming = false
                 self.canContinueSession = true
                 self.status = self.daemonConnected ? "已连接 \(self.modelName)" : "完成"
-                if recordHistory, !self.resultText.isEmpty {
-                    let entry = HistoryEntry(
-                        id: UUID().uuidString,
-                        timestamp: Date(),
-                        mode: self.mode,
-                        source: self.sourceText,
-                        result: self.resultText,
-                        targetLang: self.targetLang.rawValue
-                    )
-                    let duplicate = self.history.first.map {
-                        $0.mode == entry.mode && $0.source == entry.source && $0.result == entry.result
-                    } ?? false
-                    if !duplicate {
-                        self.historyStore.append(entry)
-                        self.history.insert(entry, at: 0)
-                        if self.history.count > 40 {
-                            self.history = Array(self.history.prefix(40))
-                        }
-                    }
+                if !self.resultText.isEmpty {
+                    self.record(HistoryEntry(
+                        id: request.id, timestamp: Date(), mode: request.mode,
+                        source: self.sourceText, result: self.resultText, targetLang: request.targetLang
+                    ))
                 }
             } catch is CancellationError {
                 guard self.streamGeneration == token else { return }

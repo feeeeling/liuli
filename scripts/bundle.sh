@@ -10,7 +10,7 @@ if [[ ! -x "$BIN" ]]; then
   exit 1
 fi
 
-APP="$ROOT/dist/Liuli.app"
+APP="${LIULI_BUNDLE_PATH:-$ROOT/dist/Liuli.app}"
 if [[ -L "$APP/Contents/Resources/daemon" ]]; then
   rm -f "$APP/Contents/Resources/daemon"
 fi
@@ -19,6 +19,7 @@ cp "$BIN" "$APP/Contents/MacOS/Liuli"
 cp "$ROOT/app/Resources/Info.plist" "$APP/Contents/Info.plist"
 echo -n 'APPL????' >"$APP/Contents/PkgInfo"
 "$ROOT/scripts/embed-icons.sh" "$APP"
+"$ROOT/scripts/embed-math.sh" "$APP" "$BIN"
 
 if [[ ! -d "$ROOT/daemon/node_modules" ]]; then
   (cd "$ROOT/daemon" && npm install)
@@ -42,9 +43,9 @@ fi
 
 IDENTITY="$("$ROOT/scripts/ensure-signing-identity.sh")"
 if [[ "$IDENTITY" == "-" ]]; then
-  codesign --force --sign - --identifier app.liuli.desktop --timestamp=none "$APP" >/dev/null 2>&1 || true
+  codesign --force --sign - --identifier app.liuli.desktop --timestamp=none "$APP"
 else
   codesign --force --sign "$IDENTITY" --identifier app.liuli.desktop --timestamp=none "$APP" >/dev/null 2>&1 || \
-    codesign --force --sign - --identifier app.liuli.desktop --timestamp=none "$APP" >/dev/null 2>&1 || true
+    codesign --force --sign - --identifier app.liuli.desktop --timestamp=none "$APP"
 fi
 echo "Built $APP"

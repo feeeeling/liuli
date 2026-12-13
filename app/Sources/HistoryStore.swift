@@ -2,64 +2,44 @@ import Foundation
 
 struct HistoryStore: Sendable {
     private let url: URL
-    private let limit = 200
+    static let limit = 40
 
-    init() {
-        let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+    init(directory: URL? = nil) {
+        let root = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
             .appending(path: "Liuli")
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         url = root.appending(path: "history.jsonl")
     }
 
-    func load(limit max: Int = 40) -> [HistoryEntry] {
-        guard let data = try? Data(contentsOf: url),
-              let text = String(data: data, encoding: .utf8)
-        else { return [] }
+    func load() -> [HistoryEntry] {
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return text.split(separator: "\n").compactMap { line in
-            guard let lineData = line.data(using: .utf8) else { return nil }
-            return try? decoder.decode(HistoryEntry.self, from: lineData)
+        let lines = text.split(separator: "\n")
+        let entries = lines.reversed().compactMap { line in
+            try? decoder.decode(HistoryEntry.self, from: Data(line.utf8))
         }
-        .suffix(max)
-        .reversed()
-    }
-
-    func append(_ entry: HistoryEntry) {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.sortedKeys]
-        guard var data = try? encoder.encode(entry) else { return }
-        data.append(0x0A)
-        if FileManager.default.fileExists(atPath: url.path) {
-            if let handle = try? FileHandle(forWritingTo: url) {
-                defer { try? handle.close() }
-                _ = try? handle.seekToEnd()
-                try? handle.write(contentsOf: data)
-            }
-        } else {
-            try? data.write(to: url)
+        let recent = Array(entries.prefix(Self.limit))
+        // Migrate older 200-entry archives without overwriting unreadable records.
+        if entries.count > Self.limit && entries.count == lines.count {
+            do { try save(recent) } catch { NSLog("[liuli] history migration failed: \(error)") }
         }
-        prune()
+        return recent
     }
 
-    func clear() {
-        try? FileManager.default.removeItem(at: url)
-    }
-
-    private func prune() {
-        let newestFirst = load(limit: .max)
-        guard newestFirst.count > limit else { return }
-        let keep = Array(newestFirst.prefix(limit).reversed())
+    func save(_ newestFirst: [HistoryEntry]) throws {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         var blob = Data()
-        for entry in keep {
-            if let data = try? encoder.encode(entry) {
-                blob.append(data)
-                blob.append(0x0A)
-            }
+        for entry in newestFirst.prefix(Self.limit).reversed() {
+            blob.append(try encoder.encode(entry))
+            blob.append(0x0A)
         }
-        try? blob.write(to: url)
+        try blob.write(to: url, options: .atomic)
+    }
+
+    func clear() throws {
+        do { try FileManager.default.removeItem(at: url) }
+        catch CocoaError.fileNoSuchFile {}
     }
 }

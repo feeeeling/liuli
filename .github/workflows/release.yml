@@ -27,30 +27,29 @@ jobs:
       - name: Package Windows app
         shell: powershell
         run: ./scripts/desktop-windows.ps1 -Action Package
-      - name: Verify packaged Windows executable
+      - name: Archive Windows app including hidden SDK files
         shell: powershell
-        run: |
-          $env:LIULI_E2E_EXECUTABLE = (Resolve-Path ./dist/Liuli-win32-x64/Liuli.exe).Path
-          Push-Location desktop
-          npm run test:e2e
-          if ($LASTEXITCODE -ne 0) { throw 'Packaged Windows smoke test failed.' }
-          Pop-Location
-      - name: Archive Windows app
-        shell: powershell
-        run: |
-          # ZipFile shares reads of binaries and preserves UTF-8 names in the ZIP.
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
-          [IO.Compression.ZipFile]::CreateFromDirectory(
-            (Resolve-Path ./dist/Liuli-win32-x64).Path,
-            (Join-Path $PWD 'Liuli-windows-x64.zip'),
-            [IO.Compression.CompressionLevel]::Optimal,
-            $true,
-            [Text.Encoding]::UTF8)
+        run: ./scripts/archive-windows.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: Liuli-windows-x64
           path: Liuli-windows-x64.zip
           if-no-files-found: error
+      - uses: actions/download-artifact@v4
+        with:
+          name: Liuli-windows-x64
+          path: dist/download
+      - name: Verify downloaded Windows executable and daemon
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [IO.Compression.ZipFile]::ExtractToDirectory(
+            (Resolve-Path ./dist/download/Liuli-windows-x64.zip).Path,
+            (Join-Path $PWD 'dist/check'))
+          $env:LIULI_E2E_EXECUTABLE = (Resolve-Path ./dist/check/Liuli-win32-x64/Liuli.exe).Path
+          Set-Location desktop
+          npm run test:e2e
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged Windows smoke test failed.' }
   macos-arm64:
     runs-on: macos-15
     steps:
@@ -63,7 +62,9 @@ jobs:
           node-version: "22"
       - name: Build
         run: |
-          make daemon-install
+          bash scripts/test-install.sh
+          python3 scripts/tests/mac-regression.py
+          npm --prefix daemon ci --no-audit --no-fund
           scripts/vendor-node.sh
           swift test --package-path app
           make app
@@ -73,6 +74,14 @@ jobs:
           name: Liuli-macos-arm64
           path: Liuli-macos-arm64.zip
           if-no-files-found: error
+      - uses: actions/download-artifact@v4
+        with:
+          name: Liuli-macos-arm64
+          path: dist/download
+      - name: Verify downloaded macOS app, formula rendering and daemon
+        run: |
+          ditto -x -k dist/download/Liuli-macos-arm64.zip dist/check
+          scripts/check-macos-package.sh "$PWD/dist/check/Liuli.app"
   publish:
     needs: [windows-x64, macos-arm64]
     runs-on: ubuntu-latest

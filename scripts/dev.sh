@@ -9,7 +9,7 @@ if [[ ! -d "$ROOT/daemon/node_modules" ]]; then
 fi
 
 echo "Building 琉璃.app (debug)…"
-(cd "$ROOT/app" && swift build -c debug --product Liuli)
+"$ROOT/scripts/build-swift.sh" debug
 
 BIN="$ROOT/app/.build/debug/Liuli"
 if [[ ! -x "$BIN" ]]; then
@@ -27,6 +27,7 @@ cp "$BIN" "$APP/Contents/MacOS/Liuli"
 cp "$ROOT/app/Resources/Info.plist" "$APP/Contents/Info.plist"
 echo -n 'APPL????' >"$APP/Contents/PkgInfo"
 "$ROOT/scripts/embed-icons.sh" "$APP"
+"$ROOT/scripts/embed-math.sh" "$APP" "$BIN"
 DAEMON_LINK="$APP/Contents/Resources/daemon"
 # ln -sfn into an existing directory creates dest/daemon instead of replacing dest.
 if [[ -e "$DAEMON_LINK" && ! -L "$DAEMON_LINK" ]]; then

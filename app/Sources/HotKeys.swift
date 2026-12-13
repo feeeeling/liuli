@@ -121,7 +121,8 @@ final class HotKeyManager {
             return nil
         }
         clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in
-            self?.state.hideIfAllowed()
+            guard let self, self.state.isPanelVisible else { return }
+            self.state.hideIfAllowed()
         }
     }
 
