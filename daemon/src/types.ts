@@ -17,6 +17,7 @@ export interface TaskRequest {
   mode: TaskMode;
   action?: TaskAction;
   keepSession?: boolean;
+  conversationId?: string;
   text?: string;
   context?: string;
   reading?: string;
@@ -102,6 +103,7 @@ export function parseTask(raw: string): TaskRequest {
     mode: body.mode,
     action,
     keepSession: body.keepSession === true,
+    conversationId: typeof body.conversationId === "string" ? body.conversationId : undefined,
     text: typeof body.text === "string" ? body.text : undefined,
     context: typeof body.context === "string" ? body.context : undefined,
     reading: typeof body.reading === "string" ? body.reading : undefined,

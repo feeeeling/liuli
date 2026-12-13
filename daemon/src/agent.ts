@@ -115,6 +115,7 @@ export class LiuliAgent {
   private session: AgentSession | undefined;
   private model: RuntimeModel | undefined;
   private preferredModel: string | undefined;
+  private conversationId?: string;
   private running = Promise.resolve();
   private abortCurrent: (() => void) | undefined;
   private promptWaiters = new Map<
@@ -221,13 +222,19 @@ export class LiuliAgent {
     );
     if (!next) throw new Error(`找不到模型 ${id}`);
     const gate = this.running.then(async () => {
-      this.preferredModel = id;
-      this.model = next;
       if (this.session) {
-        await this.session.setModel(next);
+        try {
+          await this.session.setModel(next);
+        } catch (error) {
+          // The SDK can also fail after updating its own model.
+          this.model = this.session.model ?? this.model;
+          throw error;
+        }
       } else {
-        await this.recreateSession();
+        await this.recreateSession(next);
       }
+      this.model = next;
+      this.preferredModel = modelKey(next);
       return this.health();
     });
     this.running = gate.then(
@@ -247,6 +254,7 @@ export class LiuliAgent {
     if (!this.runtime) throw new Error("daemon 尚未就绪");
     if (signal?.aborted) throw new Error("Login cancelled");
     this.cancelLogin();
+    let pendingKey = type === "api_key" ? apiKey : undefined;
     const ac = new AbortController();
     this.loginAbort = ac;
     const onExternalAbort = () => ac.abort();
@@ -274,11 +282,10 @@ export class LiuliAgent {
               return browser.id;
             }
           }
-          if (
-            apiKey &&
-            (prompt.type === "secret" || prompt.type === "text")
-          ) {
-            return apiKey;
+          if (pendingKey && prompt.type === "secret") {
+            const key = pendingKey;
+            pendingKey = undefined;
+            return key;
           }
           const id = randomUUID();
           const payload: LoginPromptPayload = {
@@ -397,7 +404,10 @@ export class LiuliAgent {
 
     const continuing =
       task.keepSession === true &&
+      task.conversationId === this.conversationId &&
       (task.action === "explain" || task.action === "followup");
+    // Commit ownership only after the model has completed this turn.
+    this.conversationId = undefined;
     if (!continuing) {
       session.agent.state.messages = [];
       session.sessionManager.newSession();
@@ -487,6 +497,7 @@ export class LiuliAgent {
       const error = session.agent.state.errorMessage;
       if (error) throw new Error(error);
       if (aborted) throw new Error("已取消");
+      this.conversationId = task.conversationId;
       return full;
     } finally {
       signal?.removeEventListener("abort", abortThisTask);
@@ -503,10 +514,10 @@ export class LiuliAgent {
     this.session = undefined;
   }
 
-  private async recreateSession(): Promise<void> {
+  private async recreateSession(model = this.model): Promise<void> {
     this.session?.dispose();
     this.session = undefined;
-    if (!this.model) return;
+    if (!model) return;
     const cwd = ensureHome();
     const agentDir = getAgentDir();
     const loader = new DefaultResourceLoader({
@@ -526,7 +537,7 @@ export class LiuliAgent {
     const { session } = await createAgentSession({
       cwd,
       agentDir,
-      model: this.model,
+      model,
       thinkingLevel: "off",
       modelRuntime: this.runtime,
       resourceLoader: loader,

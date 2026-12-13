@@ -26,6 +26,41 @@ internal static class ClipboardMonitor {
     [DllImport("kernel32.dll")] static extern UIntPtr GlobalSize(IntPtr value);
     [DllImport("kernel32.dll")] static extern IntPtr GlobalLock(IntPtr value);
     [DllImport("kernel32.dll")] static extern bool GlobalUnlock(IntPtr value);
+    [DllImport("user32.dll")] static extern bool EmptyClipboard();
+    [DllImport("user32.dll")] static extern IntPtr SetClipboardData(uint format, IntPtr data);
+    [DllImport("kernel32.dll")] static extern IntPtr GlobalAlloc(uint flags, UIntPtr size);
+    [DllImport("kernel32.dll")] static extern IntPtr GlobalFree(IntPtr data);
+
+    static void CopyOCR(string[] args) {
+        if (args.Length == 1) { Console.Write(GetClipboardSequenceNumber()); return; }
+        uint expected = UInt32.Parse(args[1]);
+        var bytes = Encoding.Unicode.GetBytes(Console.In.ReadToEnd() + "\0");
+        var window = new NativeWindow();
+        window.CreateHandle(new CreateParams { Parent = new IntPtr(-3) });
+        IntPtr memory = GlobalAlloc(2, new UIntPtr((uint)bytes.Length));
+        try {
+            if (memory == IntPtr.Zero) throw new OutOfMemoryException();
+            var ptr = GlobalLock(memory);
+            if (ptr == IntPtr.Zero) throw new ExternalException();
+            try { Marshal.Copy(bytes, 0, ptr, bytes.Length); }
+            finally { GlobalUnlock(memory); }
+            for (int i = 0; i < 20; ++i) {
+                if (!OpenClipboard(window.Handle)) { Thread.Sleep(10); continue; }
+                try {
+                    if (GetClipboardSequenceNumber() != expected) return;
+                    if (!EmptyClipboard() || SetClipboardData(13, memory) == IntPtr.Zero)
+                        throw new ExternalException();
+                    memory = IntPtr.Zero; // ownership transferred to Windows
+                    Console.Write(GetClipboardSequenceNumber());
+                    return;
+                } finally { CloseClipboard(); }
+            }
+        } finally {
+            if (memory != IntPtr.Zero) GlobalFree(memory);
+            window.DestroyHandle();
+        }
+    }
+
     static readonly object outputLock = new object();
     static volatile bool enabled;
     static volatile uint seen;
@@ -139,6 +174,11 @@ internal static class ClipboardMonitor {
     }
     [STAThread] static void Main(string[] args) {
         Console.OutputEncoding = new UTF8Encoding(false);
+        if (args.Length > 0 && args[0] == "--ocr") {
+            Console.InputEncoding = new UTF8Encoding(false);
+            CopyOCR(args);
+            return;
+        }
         enabled = args.Length > 0 && args[0] == "1";
         seen = GetClipboardSequenceNumber();
         using (var listener = new Listener()) {

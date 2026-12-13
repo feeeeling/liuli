@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -37,7 +37,7 @@ async function launch(t, overrides = {}) {
     XDG_CACHE_HOME: path.join(home, "cache"),
     PI_CODING_AGENT_DIR: path.join(home, ".pi", "agent"),
     PI_OFFLINE: "1", LIULI_PORT: "0", LIULI_PROXY_PORTS: "0",
-    LIULI_TOKEN: randomUUID(), ...overrides,
+    LIULI_TOKEN: randomUUID(), LIULI_READY_FILE: path.join(home, "ready"), ...overrides,
   });
   let output = "";
   let readyResolve;
@@ -68,7 +68,7 @@ async function launch(t, overrides = {}) {
     await bounded(exited, "Daemon did not stop");
     await rm(home, { recursive: true, force: true });
   });
-  return { child, ready, exited, output: () => output, token: env.LIULI_TOKEN };
+  return { child, ready, exited, readyFile: env.LIULI_READY_FILE, output: () => output, token: env.LIULI_TOKEN };
 }
 
 test("built daemon boots without credentials, serves authenticated API and shuts down", {
@@ -76,6 +76,7 @@ test("built daemon boots without credentials, serves authenticated API and shuts
 }, async (t) => {
   const daemon = await launch(t);
   const url = await bounded(daemon.ready, "Daemon startup timed out");
+  assert.equal((await readFile(daemon.readyFile, "utf8")).trim(), new URL(url).port);
   const headers = { Authorization: `Bearer ${daemon.token}` };
   const request = (route, options = {}) => fetch(`${url}${route}`, {
     ...options, headers: { ...headers, ...options.headers }, signal: AbortSignal.timeout(5_000),

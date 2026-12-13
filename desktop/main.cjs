@@ -13,7 +13,8 @@ const {
   utilityProcess,
   nativeTheme,
 } = require("electron");
-const { randomUUID, createHash } = require("node:crypto");
+const { ocrClipboard } = require("./ocr-clipboard.cjs");
+const { randomUUID } = require("node:crypto");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { consumeSSE } = require("./stream.cjs");
@@ -258,15 +259,6 @@ async function performTask(task, onEvent) {
     return result;
   } finally { clearTimeout(timer); taskController = undefined; publishState(); }
 }
-async function clipboardFingerprint() {
-  const hash = createHash("sha256");
-  for (const item of await clipboard.read()) for (const type of [...item.types].sort()) {
-    // OLE bookkeeping can vary even when the actual clipboard is unchanged.
-    if (/format="(?:DataObject|Ole Private Data)"/.test(type)) continue;
-    hash.update(type).update(Buffer.from(await (await item.getType(type)).arrayBuffer()));
-  }
-  return hash.digest("hex");
-}
 function notify(message) { if (tray) tray.displayBalloon({ title: "琉璃", content: message, noSound: true }); }
 async function screenshotAction(action) {
   if (capturingScreen || capturingSelection) return;
@@ -285,7 +277,9 @@ async function screenshotAction(action) {
       return;
     }
     const payload = imagePayload(snapshot);
-    const beforeOCR = action === "silent" ? await clipboardFingerprint() : undefined;
+    const copyOCR = action === "silent"
+      ? await ocrClipboard({ packaged: app.isPackaged, resourcesPath: process.resourcesPath })
+      : undefined;
     let draft = "", localError;
     if (action !== "latex") {
       try { draft = await recognize(snapshot, { packaged: app.isPackaged, resourcesPath: process.resourcesPath }); }
@@ -294,21 +288,20 @@ async function screenshotAction(action) {
     if (quitting) return;
     if (action === "silent") {
       let copied = false;
-      if (draft.trim() && await clipboardFingerprint() === beforeOCR) {
-        await clipboard.writeText(draft); copied = true; notify("已复制（本地 OCR）");
+      if (await copyOCR(draft)) {
+        copied = true; notify("已复制（本地 OCR）");
       }
       if (!preferences.enhanceSilentOCR) {
         if (!copied) notify(localError ? "本地 OCR 不可用，请启用模型精修或检查 Windows OCR 语言包。" : draft.trim() ? "剪贴板已改变，保留现有内容。" : "未识别到文字。");
         return;
       }
-      const beforeEnhance = await clipboardFingerprint();
       const health = await json("/health");
       if (!health.ok || !health.vision) {
         if (!copied) notify("请先登录支持图片的模型，或关闭静默 OCR 模型精修。");
         return;
       }
-      const result = await performTask({ mode: "ocr", text: draft || undefined, ...payload, targetLang: preferences.targetLang });
-      if (result.trim() && await clipboardFingerprint() === beforeEnhance) { await clipboard.writeText(result); notify("已精修并复制"); }
+      const result = await performTask({ mode: "ocr", conversationId: randomUUID(), text: draft || undefined, ...payload, targetLang: preferences.targetLang });
+      if (await copyOCR(result)) { notify("已精修并复制"); }
       else if (result.trim()) notify("OCR 已完成；剪贴板已改变，保留现有内容。结果已存入历史。");
       return;
     }

@@ -22,7 +22,7 @@ test(
       const archive = path.join(path.dirname(process.env.LIULI_E2E_EXECUTABLE), "resources", "app.asar");
       for (const file of ["panel-menu.cjs", "clipboard-history.cjs", "clipboard-store.cjs", "clipboard-worker.cjs", "clipboard-window.cjs", "renderer/clipboard.html", "renderer/clipboard.js", "renderer/clipboard.css", "main.cjs", "preload.cjs", "selection.cjs", "panel-bounds.cjs", "window-appearance.cjs", "renderer/appearance.js", "renderer/panel.html", "renderer/panel.js",
         "renderer/panel.css", "renderer/settings.html", "renderer/settings.js", "renderer/settings.css", "renderer/common.css",
-        "screenshot.cjs", "screen-capture.cjs", "capture-bounds.cjs", "capture-preload.cjs", "ocr.cjs", "window-chrome.cjs", "renderer/capture.html", "renderer/capture.js", "renderer/capture.css", "renderer/result-format.js", "renderer/vendor/katex/katex.min.js"]) {
+        "screenshot.cjs", "screen-capture.cjs", "capture-bounds.cjs", "capture-preload.cjs", "ocr.cjs", "ocr-clipboard.cjs", "window-chrome.cjs", "renderer/capture.html", "renderer/capture.js", "renderer/capture.css", "renderer/result-format.js", "renderer/vendor/katex/katex.min.js"]) {
         assert.ok(extractFile(archive, path.normalize(file)).equals(await fs.readFile(path.join(desktop, file))), `Packaged file is stale: ${file}`);
       }
       assert.ok((await fs.stat(path.join(path.dirname(archive), "ClipboardMonitor.exe"))).size > 0);
@@ -914,6 +914,11 @@ test(
     await settings.locator('[data-section="accounts"]').click();
     await settings.locator("#provider").selectOption("openai");
     await settings.locator("#auth-type").selectOption("api_key");
+    await settings.locator("#api-key").fill("old-provider-draft");
+    await settings.locator("#provider").selectOption("openai-codex");
+    await settings.locator("#provider").selectOption("openai");
+    await settings.locator("#auth-type").selectOption("api_key");
+    assert.equal(await settings.locator("#api-key").inputValue(), "");
     await settings.locator("#api-key").fill("liuli-local-test-key");
     await settings.locator("#login").click();
     await settings.waitForFunction(() =>

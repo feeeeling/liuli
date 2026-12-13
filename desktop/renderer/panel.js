@@ -17,10 +17,13 @@ let shared = {
 };
 let preferencesKey;
 let canContinueSession = false;
+let conversationId = crypto.randomUUID();
 let renderAsLatex = false;
 let activeRequestId;
 let responseElement = $("primary-result");
 function resetConversation() {
+  conversationId = crypto.randomUUID();
+  canContinueSession = false;
   $("conversation").replaceChildren();
   $("conversation").hidden = true;
   followupOpen = false;
@@ -208,6 +211,7 @@ async function run(action = "task", text) {
   try {
     const completed = await api.task({
       requestId,
+      conversationId,
       mode,
       action,
       keepSession: action !== "task" && canContinueSession,
@@ -226,6 +230,7 @@ async function run(action = "task", text) {
     }
     canContinueSession = !cancelled;
   } catch (error) {
+    canContinueSession = false;
     if (!cancelled) fail(error);
     else message("notice", "已停止生成。");
   } finally {

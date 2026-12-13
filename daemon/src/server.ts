@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import http from "node:http";
 import type { LiuliAgent } from "./agent.ts";
 import { isAuthKind, parseTask } from "./types.ts";
@@ -143,7 +144,7 @@ export function startServer(agent: LiuliAgent): http.Server {
         const providerId =
           typeof body.providerId === "string" ? body.providerId : "";
         const type = body.type;
-        const apiKey = typeof body.apiKey === "string" ? body.apiKey : undefined;
+        const apiKey = type === "api_key" && typeof body.apiKey === "string" ? body.apiKey : undefined;
         if (!providerId || !isAuthKind(type)) {
           sendJson(res, 400, { error: "需要 providerId 和 type" });
           return;
@@ -287,6 +288,10 @@ export function startServer(agent: LiuliAgent): http.Server {
   server.listen(port, HOST, () => {
     const health = agent.health();
     const address = server.address() as import("node:net").AddressInfo;
+    const readyFile = process.env.LIULI_READY_FILE;
+    if (readyFile) {
+      fs.writeFileSync(readyFile, String(address.port) + "\n", { flag: "wx", mode: 0o600 });
+    }
     console.log(`[liuli] http://${HOST}:${address.port}`);
     if (health.ok) {
       console.log(

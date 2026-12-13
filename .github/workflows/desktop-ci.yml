@@ -36,15 +36,26 @@ jobs:
       - name: Package
         shell: powershell
         run: ./scripts/desktop-windows.ps1 -Action Package
-      - name: Verify packaged executable
+      - name: Archive Windows app including hidden SDK files
         shell: powershell
-        run: |
-          $env:LIULI_E2E_EXECUTABLE = (Resolve-Path ./dist/Liuli-win32-x64/Liuli.exe).Path
-          Set-Location desktop
-          npm run test:e2e
-          if ($LASTEXITCODE -ne 0) { throw 'Packaged Windows smoke test failed.' }
+        run: ./scripts/archive-windows.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: Liuli-windows-x64
-          path: dist/Liuli-win32-x64/
+          path: Liuli-windows-x64.zip
           if-no-files-found: error
+      - uses: actions/download-artifact@v4
+        with:
+          name: Liuli-windows-x64
+          path: dist/download
+      - name: Verify downloaded Windows executable and daemon
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [IO.Compression.ZipFile]::ExtractToDirectory(
+            (Resolve-Path ./dist/download/Liuli-windows-x64.zip).Path,
+            (Join-Path $PWD 'dist/check'))
+          $env:LIULI_E2E_EXECUTABLE = (Resolve-Path ./dist/check/Liuli-win32-x64/Liuli.exe).Path
+          Set-Location desktop
+          npm run test:e2e
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged Windows smoke test failed.' }

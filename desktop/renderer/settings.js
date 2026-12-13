@@ -102,6 +102,7 @@ async function refreshModels() {
   }
 }
 function updateProvider() {
+  $("api-key").value = "";
   const provider = providers.find((item) => item.id === $("provider").value);
   $("auth-type").replaceChildren();
   for (const type of provider?.authTypes || [])
@@ -252,10 +253,11 @@ $("model").addEventListener("change", async () => {
 });
 $("provider").addEventListener("change", updateProvider);
 $("auth-type").addEventListener("change", () => {
+  $("api-key").value = "";
   $("key-field").hidden = $("auth-type").value !== "api_key";
 });
 $("login").addEventListener("click", async () => {
-  const apiKey = $("api-key").value.trim();
+  const apiKey = $("auth-type").value === "api_key" ? $("api-key").value.trim() : "";
   if ($("auth-type").value === "api_key" && !apiKey) {
     message("settings-error", "请输入 API Key。");
     return;
@@ -269,7 +271,7 @@ $("login").addEventListener("click", async () => {
     await api.login({
       providerId: $("provider").value,
       type: $("auth-type").value,
-      apiKey: apiKey || undefined,
+      ...(apiKey ? { apiKey } : {}),
     });
     $("api-key").value = "";
     $("login-state").textContent = "登录成功。请到模型页选择模型。";
