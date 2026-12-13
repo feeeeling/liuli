@@ -51,9 +51,11 @@ internal static class ClipboardMonitor {
                     if (!EmptyClipboard() || SetClipboardData(13, memory) == IntPtr.Zero)
                         throw new ExternalException();
                     memory = IntPtr.Zero; // ownership transferred to Windows
-                    Console.Write(GetClipboardSequenceNumber());
-                    return;
                 } finally { CloseClipboard(); }
+                // Windows can synthesize formats and advance the sequence on close.
+                uint published = GetClipboardSequenceNumber();
+                if (GetClipboardOwner() == window.Handle) Console.Write(published);
+                return;
             }
         } finally {
             if (memory != IntPtr.Zero) GlobalFree(memory);
