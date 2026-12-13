@@ -18,6 +18,25 @@ struct MacRegression {
     @MainActor
     static func main() async throws {
         let temp = URL(fileURLWithPath: CommandLine.arguments[1])
+        if CommandLine.arguments.last == "occupied" {
+            await DaemonProcess.restart()
+            defer { DaemonProcess.stop() }
+            try await expectFailure { _ = try await DaemonClient.shared.health() }
+            print("Occupied daemon port rejected OK")
+            return
+        }
+        if CommandLine.arguments.last == "custom" {
+            await DaemonProcess.ensureStarted()
+            defer { DaemonProcess.stop() }
+            for _ in 0..<3 {
+                let current = try await DaemonClient.shared.health()
+                try check(current.provider == ProcessInfo.processInfo.environment["LIULI_PORT"], "custom port")
+                await DaemonProcess.restart()
+            }
+            try check(try await DaemonClient.shared.health().model == "fixture", "repeated restart")
+            print("Custom port and repeated restarts OK")
+            return
+        }
         let store = HistoryStore(directory: temp)
         let entries = (1...201).map {
             HistoryEntry(id: String($0), timestamp: Date(), mode: .translate,
@@ -33,6 +52,16 @@ struct MacRegression {
         try check(try String(contentsOf: file, encoding: .utf8).split(separator: "\n").count == 40, "disk limit")
         try store.save(Array(entries.reversed()))
         try check(HistoryStore(directory: temp).load().map(\.id) == ids, "restart")
+        let protected = temp.appending(path: "protected")
+        let locked = HistoryStore(directory: protected)
+        try locked.save([entries[0]])
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: protected.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: protected.path) }
+        do {
+            try locked.clear()
+            throw Failure.unexpectedSuccess
+        } catch is CocoaError {}
+        try check(locked.load().count == 1, "failed clear preserves history")
         try store.clear()
         try store.clear()
         try check(store.load().isEmpty, "clear")

@@ -8,8 +8,14 @@ const next = { ...old, id: "new" };
 
 test("failed model switching leaves health, catalog and session in sync", async () => {
   const agent = new LiuliAgent();
+  const usedModels: string[] = [];
   const session = {
     model: old,
+    agent: { state: { messages: [] } },
+    sessionManager: { newSession() {} },
+    setActiveToolsByName() {},
+    subscribe: () => () => {},
+    async prompt() { usedModels.push(this.model.id); },
     async setModel() { throw new Error("auth unavailable"); },
   };
   Object.assign(agent, {
@@ -20,9 +26,14 @@ test("failed model switching leaves health, catalog and session in sync", async 
   assert.equal(agent.health().model, session.model.id);
   assert.equal((await agent.listModels()).current, "local/old");
   assert.equal(agent["preferredModel"], "local/old");
+  const run = () => agent.run({ mode: "translate", text: "test", targetLang: "zh" }, { onDelta() {} });
+  await run();
   session.setModel = async () => { session.model = next; return Promise.reject(new Error("late failure")); };
   await assert.rejects(agent.setModel("local/new"), /late failure/);
   assert.equal(agent.health().model, session.model.id);
+  assert.equal((await agent.listModels()).current, "local/new");
+  await run();
+  assert.deepEqual(usedModels, ["old", "new"]);
 });
 
 for (const method of ["api_key", "oauth"] as const) {
@@ -65,4 +76,7 @@ test("after silent OCR, explaining the old panel restores only its own context",
   await run({ action: "followup", text: "next", context: "already seeded", keepSession: true });
   assert.equal(state.messages.length, 2);
   assert.doesNotMatch(state.messages.join(" "), /already seeded/);
+  await run({ conversationId: undefined, text: "unowned" });
+  await run({ conversationId: undefined, action: "explain", context: "original", keepSession: true });
+  assert.doesNotMatch(state.messages.join(" "), /unowned/);
 });

@@ -2,6 +2,7 @@
 import http.server
 import json
 import os
+import socket
 from pathlib import Path
 import subprocess
 import tempfile
@@ -49,7 +50,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 const server = http.createServer((req, res) => {
   if (req.headers.authorization !== 'Bearer ' + process.env.LIULI_TOKEN) res.writeHead(401);
-  res.end(JSON.stringify({ok:true, model:'fixture'}));
+  res.end(JSON.stringify({ok:true, model:'fixture', provider:String(server.address().port)}));
 });
 server.listen(Number(process.env.LIULI_PORT), '127.0.0.1', () => {
   fs.writeFileSync(process.env.LIULI_READY_FILE, server.address().port + '\\n');
@@ -58,4 +59,12 @@ server.listen(Number(process.env.LIULI_PORT), '127.0.0.1', () => {
     threading.Thread(target=server.serve_forever, daemon=True).start()
     env = dict(PATH=os.environ["PATH"], HOME=tmp, LIULI_LOG_DIR=tmp, LIULI_DAEMON_DIR=tmp, LIULI_PORT="0")
     subprocess.run([exe, tmp, "http://127.0.0.1:%d" % server.server_port], env=env, timeout=45, check=True)
+    env["LIULI_PORT"] = str(server.server_port)
+    subprocess.run([exe, tmp, "occupied"], env=env, timeout=12, check=True)
+    with socket.create_connection(server.server_address, timeout=2):
+        pass
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        env["LIULI_PORT"] = str(probe.getsockname()[1])
+    subprocess.run([exe, tmp, "custom"], env=env, timeout=25, check=True)
     server.shutdown()

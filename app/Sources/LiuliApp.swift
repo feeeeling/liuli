@@ -7,8 +7,16 @@ enum EntryPoint {
     @MainActor
     static func main() {
         if CommandLine.arguments.dropFirst().first == "--verify-formula" {
+            let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let store = HistoryStore(directory: directory)
+            let formula = HistoryEntry(id: "preview", timestamp: Date(), mode: .latex, source: "",
+                                       result: #"$$\frac{1}{2} + x^2$$"#, targetLang: "zh")
+            do { try store.save([formula]) } catch { exit(1) }
+            guard let restored = store.load().first, restored.mode == .latex,
+                  restored.result == formula.result else { exit(1) }
             let label = MTMathUILabel()
-            label.latex = LatexSanitize.forPreview(#"$$\frac{1}{2} + x^2$$"#)
+            label.latex = LatexSanitize.forPreview(restored.result)
             guard label.error == nil, label.fittingSize.width > 0, label.fittingSize.height > 0 else {
                 exit(1)
             }

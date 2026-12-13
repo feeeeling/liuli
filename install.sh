@@ -52,7 +52,7 @@ install_app() {
      [[ ! -x "$candidate/Contents/MacOS/Liuli" ||
         ! -s "$candidate/Contents/Info.plist" ||
         ! -s "$candidate/Contents/Resources/daemon/index.mjs" ||
-        ! -d "$candidate/Contents/Resources/SwiftMath_SwiftMath.bundle" ]]; then
+        -z "$(find "$candidate/Contents/Resources/SwiftMath_SwiftMath.bundle" -name latinmodern-math.otf -type f -size +0c -print -quit 2>/dev/null)" ]]; then
     echo "安装包复制失败或资源不完整，已保留原版本。" >&2
     rm -rf "$stage"
     return 1

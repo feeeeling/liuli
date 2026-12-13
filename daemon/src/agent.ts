@@ -404,6 +404,7 @@ export class LiuliAgent {
 
     const continuing =
       task.keepSession === true &&
+      Boolean(task.conversationId?.trim()) &&
       task.conversationId === this.conversationId &&
       (task.action === "explain" || task.action === "followup");
     // Commit ownership only after the model has completed this turn.
