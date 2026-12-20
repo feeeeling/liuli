@@ -13,8 +13,10 @@ html, body { height: 100%; overflow: hidden; background: transparent; }
 .entry-icon { display: grid; place-items: center; flex-shrink: 0; width: 33px; height: 33px; border-radius: 6px; background: var(--subtle); color: var(--secondary); font-size: 16px; }
 .entry-icon img { max-width: 33px; max-height: 33px; object-fit: contain; border-radius: 4px; }
 .entry-copy { min-width: 0; flex: 1; }
-.entry-preview { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; font-size: 12px; line-height: 1.45; white-space: pre-wrap; }
-.entry-meta { color: var(--secondary); font-size: 10px; margin-top: 3px; }
+.entry-preview { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; font-size: var(--font-clip-preview, 12px); line-height: 1.45; white-space: pre-wrap; }
+.entry-meta { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; color: var(--secondary); font-size: 10px; margin-top: 3px; }
+.entry-badge { display: inline-block; padding: 1px 5px; border-radius: 999px; background: var(--subtle); font-size: 9.5px; font-weight: 500; }
+.entry.selected .entry-badge { background: #ffffff2e; color: #fff; }
 .entry.selected .entry-meta, .entry.selected .entry-icon { color: #ffffffc9; }
 .entry-number { flex-shrink: 0; color: var(--tertiary); font-size: 10px; }
 .entry.selected .entry-number { color: #ffffffb8; }

@@ -44,6 +44,47 @@ if install_app "$candidate"; then exit 14; fi
 mv "$root/backup-font" "$fonts/latinmodern-math.otf"
 install_app "$candidate"
 [[ -x "$DEST/Liuli.app/Contents/MacOS/Liuli" && ! -f "$DEST/Liuli.app/original" ]]
+(
+  sample="$root/sample.zip"
+  sums="$root/SHA256SUMS.txt"
+  echo "verified-archive" > "$sample"
+  good_hash="$(shasum -a 256 "$sample" | awk '{print $1}')"
+  printf "%s  release-assets/Liuli-macos-arm64.zip\n" "$good_hash" > "$sums"
+  verify_sha256_manifest "$sample" "Liuli-macos-arm64.zip" "$sums"
+  echo "tampered" > "$sample"
+  if verify_sha256_manifest "$sample" "Liuli-macos-arm64.zip" "$sums"; then exit 15; fi
+)
+(
+  signed_args=""
+  ensure_signing_identity() { echo "Liuli Developer"; }
+  codesign() {
+    if [[ "$1" == "-dv" ]]; then
+      echo "Authority=Liuli Developer"
+      return 0
+    fi
+    signed_args="$*"
+    return 0
+  }
+  install_app "$candidate"
+  [[ "$signed_args" == *"--sign Liuli Developer --identifier app.liuli.desktop"* ]]
+)
+(
+  HOME="$root/fake-home"
+  CI=""
+  mkdir -p "$HOME"
+  id_first="$(ensure_signing_identity)"
+  [[ "$id_first" == "Liuli Developer" ]]
+  /usr/bin/openssl x509 -in "$HOME/.liuli/signing/liuli.crt" -noout -text | grep -q "Code Signing"
+  key_hash_before="$(shasum -a 256 "$HOME/.liuli/signing/liuli.key" | awk '{print $1}')"
+  chmod 644 "$HOME/.liuli/signing/liuli.key" "$HOME/.liuli/signing/liuli.p12"
+  id_second="$(ensure_signing_identity)"
+  [[ "$id_second" == "Liuli Developer" ]]
+  key_hash_after="$(shasum -a 256 "$HOME/.liuli/signing/liuli.key" | awk '{print $1}')"
+  [[ "$key_hash_before" == "$key_hash_after" ]]
+  [[ "$(stat -f '%Lp' "$HOME/.liuli/signing/liuli.key")" == "600" ]]
+  [[ "$(stat -f '%Lp' "$HOME/.liuli/signing/liuli.p12")" == "600" ]]
+  security delete-keychain "$HOME/.liuli/signing/liuli-signing.keychain-db" >/dev/null 2>&1 || true
+)
 download_release() { return 2; }
 build_from_source() { exit 9; }
 ensure_pi() { exit 10; }

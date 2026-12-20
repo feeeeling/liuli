@@ -16,15 +16,17 @@ const {
 const { ocrClipboard } = require("./ocr-clipboard.cjs");
 const { randomUUID } = require("node:crypto");
 const fs = require("node:fs/promises");
+const os = require("node:os");
 const path = require("node:path");
 const { consumeSSE } = require("./stream.cjs");
-const { captureSelection } = require("./selection.cjs");
+const { captureSelection, captureReadingContext } = require("./selection.cjs");
 const { constrain, fromEdge, heightLimit } = require("./panel-bounds.cjs");
 const { roundedRegion } = require("./window-appearance.cjs");
 const { WindowChrome } = require("./window-chrome.cjs");
 const { ClipboardHistory } = require("./clipboard-history.cjs");
 const { ClipboardWindow } = require("./clipboard-window.cjs");
 const { panelMenuTemplate } = require("./panel-menu.cjs");
+const { DesktopUpdater } = require("./updater.cjs");
 const windowChrome = process.platform === "win32" ? new WindowChrome({ packaged: app.isPackaged, resourcesPath: process.resourcesPath }) : null;
 module.exports.windowChrome = windowChrome;
 const { captureRegion, cancelCapture } = require("./screenshot.cjs");
@@ -43,6 +45,7 @@ let window;
 let settingsWindow;
 let clipboardHistory;
 let clipboardUI;
+let updater;
 let tray;
 let daemon;
 let quitting = false;
@@ -74,7 +77,8 @@ function panelLayout(value) {
 function appearance() {
   return { nativeGlass, dark: nativeTheme.shouldUseDarkColors,
     reducedTransparency: nativeTheme.prefersReducedTransparency,
-    highContrast: nativeTheme.shouldUseHighContrastColors };
+    highContrast: nativeTheme.shouldUseHighContrastColors,
+    fontScale: preferences.panelFontScale || "standard" };
 }
 function applyPanelShape(force = false) {
   if (!window || window.isDestroyed()) return;
@@ -98,14 +102,57 @@ function applyAppearance() {
 }
 let preferences = {
   theme: "system",
+  panelFontScale: "standard",
   targetLang: "zh",
   hideOnBlur: true,
+  enableDictionaryHighlight: true,
+  enableContextAwareness: true,
   wikiRoot: "",
+  wikiRoots: [],
+  defaultWikiRoot: "",
   enhanceSilentOCR: true,
   clipboardEnabled: true,
+  clipboardAutoPaste: true,
   clipboardLimit: 500,
   shortcuts: { ...defaultShortcuts },
 };
+
+function expandHomePath(input) {
+  const trimmed = String(input || "").trim();
+  if (trimmed === "~") return os.homedir();
+  if (/^~[\\/]/.test(trimmed)) return path.join(os.homedir(), trimmed.slice(2));
+  return trimmed;
+}
+
+function normalizeWikiPreferences(prefs, patch = null) {
+  let roots;
+  if (patch && "wikiRoots" in patch) {
+    if (!Array.isArray(patch.wikiRoots) || patch.wikiRoots.some((r) => typeof r !== "string")) {
+      throw new Error("设置值无效。");
+    }
+    roots = [...new Set(patch.wikiRoots.map((r) => r.trim()).filter(Boolean))];
+  } else if (patch && "wikiRoot" in patch) {
+    if (typeof patch.wikiRoot !== "string") throw new Error("设置值无效。");
+    const single = patch.wikiRoot.trim();
+    roots = single
+      ? [single, ...(Array.isArray(prefs.wikiRoots) ? prefs.wikiRoots : []).filter((r) => r !== single && r !== prefs.wikiRoot)]
+      : [];
+  } else if (Array.isArray(prefs.wikiRoots) && prefs.wikiRoots.length > 0) {
+    roots = [...new Set(prefs.wikiRoots.filter((r) => typeof r === "string").map((r) => r.trim()).filter(Boolean))];
+  } else if (typeof prefs.wikiRoot === "string" && prefs.wikiRoot.trim()) {
+    roots = [prefs.wikiRoot.trim()];
+  } else {
+    roots = [];
+  }
+  let def =
+    patch && "wikiRoot" in patch && !("wikiRoots" in patch) && !("defaultWikiRoot" in patch)
+      ? patch.wikiRoot.trim()
+      : typeof prefs.defaultWikiRoot === "string"
+        ? prefs.defaultWikiRoot.trim()
+        : "";
+  if (!def || !roots.includes(def)) def = roots[0] || "";
+  return { wikiRoots: roots, defaultWikiRoot: def, wikiRoot: def };
+}
 const token = randomUUID();
 const ready = new Promise((resolve, reject) => {
   resolveDaemon = resolve;
@@ -215,9 +262,13 @@ async function translateSelection() {
   try {
     await clipboardHistory?.request("suspend", true).catch(() => {});
     if (quitting) return { ok: false, error: "已退出。" };
-    const { text, method } = await captureSelection({ packaged: app.isPackaged, resourcesPath: process.resourcesPath });
-    if (!quitting) show({ type: "selection", text });
-    return { ok: true, method };
+    const captured = await captureSelection({ packaged: app.isPackaged, resourcesPath: process.resourcesPath });
+    if (!quitting) show({
+      type: "selection",
+      text: captured.text,
+      readingInfo: preferences.enableContextAwareness ? captured.readingInfo : undefined,
+    });
+    return { ok: true, method: captured.method };
   } catch (error) {
     if (!quitting) show({ type: "notice", message: error.killed
       ? "读取选中文字超时，请重试或使用粘贴文本。"
@@ -243,31 +294,49 @@ function recordHistory(task, result) {
   broadcast("history", history);
 }
 
-async function performTask(task, onEvent) {
+async function performTaskFull(task, onEvent) {
   if (taskController || loginController) throw new Error("已有任务正在进行。");
   const controller = new AbortController();
   taskController = controller; publishState();
   const timer = setTimeout(() => controller.abort(), 300_000);
   let result = "";
+  let vocab;
+  let wikiRefs;
   try {
     await consumeSSE(await api("/v1/task", task, controller.signal), event => {
       if (event.event === "delta") result += event.data.text;
-      if (event.event === "done" && !result) result = event.data.text || "";
+      if (event.event === "vocab" && Array.isArray(event.data?.items)) vocab = event.data.items;
+      if (event.event === "wiki_refs" && Array.isArray(event.data?.refs)) wikiRefs = event.data.refs;
+      if (event.event === "done") {
+        if (!result) result = event.data.text || "";
+        if (!vocab && Array.isArray(event.data?.vocab)) vocab = event.data.vocab;
+        if (!wikiRefs && Array.isArray(event.data?.wikiRefs)) wikiRefs = event.data.wikiRefs;
+      }
       onEvent?.(event);
     });
     recordHistory(task, result);
-    return result;
+    return { text: result, vocab, wikiRefs };
   } finally { clearTimeout(timer); taskController = undefined; publishState(); }
+}
+
+async function performTask(task, onEvent) {
+  const completed = await performTaskFull(task, onEvent);
+  return completed.text;
 }
 function notify(message) { if (tray) tray.displayBalloon({ title: "琉璃", content: message, noSound: true }); }
 async function screenshotAction(action) {
   if (capturingScreen || capturingSelection) return;
   if (taskController || loginController) { show({ type: "notice", message: "请先完成当前任务。" }); return; }
   capturingScreen = true;
+  const readingPromise =
+    action !== "silent" && preferences.enableContextAwareness && process.platform === "win32"
+      ? captureReadingContext({ packaged: app.isPackaged, resourcesPath: process.resourcesPath })
+      : Promise.resolve(undefined);
   const previousPanel = window.isVisible(), previousSettings = settingsWindow.isVisible();
   window.hide(); settingsWindow.hide();
   if (clipboardUI?.window && !clipboardUI.window.isDestroyed()) clipboardUI.window.hide();
   try {
+    const readingInfo = await readingPromise;
     // Let our own windows leave the desktop before showing live selection.
     await new Promise(resolve => setTimeout(resolve, 50));
     const snapshot = await captureRegion();
@@ -277,6 +346,16 @@ async function screenshotAction(action) {
       return;
     }
     const payload = imagePayload(snapshot);
+    const captureMode = { screenshot: "ocr-translate", ocr: "ocr", latex: "latex" }[action];
+    if (action !== "silent" && !quitting) {
+      show({
+        type: "capture-pending",
+        mode: captureMode,
+        image: payload,
+        recognizing: action !== "latex",
+        readingInfo,
+      });
+    }
     const copyOCR = action === "silent"
       ? await ocrClipboard({ packaged: app.isPackaged, resourcesPath: process.resourcesPath })
       : undefined;
@@ -305,7 +384,7 @@ async function screenshotAction(action) {
       else if (result.trim()) notify("OCR 已完成；剪贴板已改变，保留现有内容。结果已存入历史。");
       return;
     }
-    show({ type: "capture", mode: { screenshot: "ocr-translate", ocr: "ocr", latex: "latex" }[action], image: payload, text: draft });
+    show({ type: "capture", mode: captureMode, image: payload, text: draft, readingInfo });
   } catch (error) {
     if (quitting) return;
     if (action === "silent") notify(`OCR 失败：${error.message}`);
@@ -318,7 +397,13 @@ function invokeAction(action) {
     return void clipboardUI?.show().catch(error => { if (!quitting) notify(error.message); });
   }
   if (action === "clipboard") return void translateSelection();
-  if (action === "input") return show({ type: "input" });
+  if (action === "input") {
+    if (preferences.enableContextAwareness && process.platform === "win32" && !window?.isVisible()) {
+      return void captureReadingContext({ packaged: app.isPackaged, resourcesPath: process.resourcesPath })
+        .then(readingInfo => { if (!quitting) show({ type: "input", readingInfo }); });
+    }
+    return show({ type: "input" });
+  }
   if (["screenshot", "ocr", "latex", "silent"].includes(action)) return void screenshotAction(action);
 }
 module.exports.screenshotAction = screenshotAction;
@@ -335,6 +420,7 @@ function broadcast(channel, value) {
 function clipboardStatus(status = clipboardHistory?.status) {
   return { count: 0, bytes: 0, available: false, error: "", ...status,
     enabled: preferences.clipboardEnabled,
+    autoPaste: preferences.clipboardAutoPaste,
     recording: Boolean(preferences.clipboardEnabled && status?.recording),
     limit: preferences.clipboardLimit,
     shortcut: preferences.shortcuts.clipboardHistory };
@@ -379,16 +465,24 @@ function bindShortcuts(shortcuts) {
 }
 
 async function savePreferences(patch) {
-  const next = {
+  if (!patch || typeof patch !== "object") throw new Error("设置值无效。");
+  const merged = {
     ...preferences,
     ...patch,
     shortcuts: { ...preferences.shortcuts, ...patch.shortcuts },
   };
+  const wiki = normalizeWikiPreferences(merged, patch);
+  const next = { ...merged, ...wiki };
   if (
     !["auto", "zh", "en", "ja", "ko", "fr", "de", "zh-TW"].includes(next.targetLang) ||
+    !["compact", "standard", "comfortable"].includes(next.panelFontScale) ||
     typeof next.hideOnBlur !== "boolean" || typeof next.enhanceSilentOCR !== "boolean" ||
-    typeof next.wikiRoot !== "string" || !["system", "light", "dark"].includes(next.theme)
+    typeof next.enableDictionaryHighlight !== "boolean" ||
+    typeof next.enableContextAwareness !== "boolean" ||
+    typeof next.wikiRoot !== "string" || typeof next.defaultWikiRoot !== "string" ||
+    !["system", "light", "dark"].includes(next.theme)
     || typeof next.clipboardEnabled !== "boolean"
+    || typeof next.clipboardAutoPaste !== "boolean"
     || ![100, 500, 1000].includes(next.clipboardLimit)
   )
     throw new Error("设置值无效。");
@@ -419,6 +513,8 @@ async function savePreferences(patch) {
     if (previous.theme !== next.theme) {
       nativeTheme.themeSource = next.theme;
       applyAppearance();
+    } else if (previous.panelFontScale !== next.panelFontScale) {
+      broadcast("appearance", appearance());
     }
   } catch (error) {
     if (shortcutsChanged) {
@@ -479,7 +575,18 @@ function handle(name, callback, roles = ["panel", "settings"]) {
 function imagePayload(image) {
   if (image.isEmpty())
     throw new Error("剪贴板里没有图片。请先按 Win+Shift+S 截图，再粘贴截图。");
-  const png = image.toPNG();
+  let target = image;
+  const size = image.getSize();
+  const maxEdge = 1920;
+  if (size.width > maxEdge || size.height > maxEdge) {
+    const scale = maxEdge / Math.max(size.width, size.height);
+    target = image.resize({
+      width: Math.max(1, Math.round(size.width * scale)),
+      height: Math.max(1, Math.round(size.height * scale)),
+      quality: "good",
+    });
+  }
+  const png = target.toPNG();
   if (png.length > 12 * 1024 * 1024)
     throw new Error("图片过大，请选取较小区域（PNG 不超过 12 MB）。");
   return { imageBase64: png.toString("base64"), mimeType: "image/png" };
@@ -506,7 +613,7 @@ function registerIPC() {
   }, ["clipboard"]);
   handle("clipboard-show", () => clipboardUI.show());
   handle("clipboard-hide", () => clipboardUI.hide(), ["clipboard"]);
-  handle("clipboard-use", id => clipboardUI.use(id), ["clipboard"]);
+  handle("clipboard-use", (id, options) => clipboardUI.use(id, options), ["clipboard"]);
   handle("clipboard-remove", id => clipboardHistory.request("remove", id), ["clipboard"]);
   handle("clipboard-clear", () => clipboardHistory.request("clear"), ["clipboard", "settings"]);
   const queuePreferences = (patch) => {
@@ -610,7 +717,7 @@ function registerIPC() {
   );
   handle(
     "task",
-    ({ requestId, ...task }) => performTask(task, event => send(window, "task-event", { ...event, requestId })),
+    ({ requestId, ...task }) => performTaskFull(task, event => send(window, "task-event", { ...event, requestId })),
     ["panel"],
   );
   handle("abort", async () => {
@@ -710,6 +817,36 @@ function registerIPC() {
       throw new Error("仅支持 HTTP(S) 链接。");
     return shell.openExternal(url.href);
   });
+  handle("open-path", async (fullPath) => {
+    if (typeof fullPath !== "string" || !path.isAbsolute(fullPath)) {
+      throw new Error("无效的本地文件路径。");
+    }
+    const resolved = path.resolve(fullPath);
+    if (!/\.(?:md|markdown|txt)$/i.test(resolved)) {
+      throw new Error("仅允许打开知识库内的 Markdown / 文本笔记文件。");
+    }
+    const roots = Array.isArray(preferences.wikiRoots) ? preferences.wikiRoots : [];
+    const allowed = roots.some((root) => {
+      const base = path.resolve(expandHomePath(root));
+      const rel = path.relative(base, resolved);
+      return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+    });
+    if (!allowed) {
+      throw new Error("文件不在已挂载的 Wiki 知识库目录中。");
+    }
+    const err = await shell.openPath(resolved);
+    if (err) throw new Error(err);
+    return { ok: true };
+  }, ["panel", "settings"]);
+  handle("wiki-capture", async (payload) => {
+    const response = await api("/v1/wiki/capture", payload, AbortSignal.timeout(120_000));
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
+    return result;
+  }, ["panel"]);
+  handle("updater-status", () => updater.getStatus(), ["settings"]);
+  handle("updater-check", () => updater.checkForUpdates(), ["settings"]);
+  handle("updater-install", () => updater.installUpdate(), ["settings"]);
 }
 
 async function startDaemon() {
@@ -752,6 +889,7 @@ async function startDaemon() {
         daemonUrl = match[1];
         clearTimeout(startupTimer);
         resolveDaemon(daemonUrl);
+        void json("/health").catch(() => {});
       }
     });
   daemon.on("exit", (code) => {
@@ -793,8 +931,19 @@ else {
         };
       } catch {}
       if (!["system", "light", "dark"].includes(preferences.theme)) preferences.theme = "system";
+      if (!["compact", "standard", "comfortable"].includes(preferences.panelFontScale)) preferences.panelFontScale = "standard";
+      if (typeof preferences.enableDictionaryHighlight !== "boolean") preferences.enableDictionaryHighlight = true;
+      if (typeof preferences.enableContextAwareness !== "boolean") preferences.enableContextAwareness = true;
       if (typeof preferences.clipboardEnabled !== "boolean") preferences.clipboardEnabled = true;
+      if (typeof preferences.clipboardAutoPaste !== "boolean") preferences.clipboardAutoPaste = true;
       if (![100, 500, 1000].includes(preferences.clipboardLimit)) preferences.clipboardLimit = 500;
+      try {
+        Object.assign(preferences, normalizeWikiPreferences(preferences));
+      } catch {
+        preferences.wikiRoots = [];
+        preferences.defaultWikiRoot = "";
+        preferences.wikiRoot = "";
+      }
       nativeTheme.themeSource = preferences.theme;
       try {
         const saved = JSON.parse(await fs.readFile(path.join(app.getPath("userData"), "panel-size.json"), "utf8"));
@@ -904,9 +1053,24 @@ else {
           enabled: preferences.clipboardEnabled, limit: preferences.clipboardLimit, onChanged: publishClipboardStatus });
       }
       clipboardUI = new ClipboardWindow({ history: clipboardHistory,
-        chrome: windowChrome, primaryWindows: () => [window, settingsWindow], quitting: () => quitting });
+        chrome: windowChrome, primaryWindows: () => [window, settingsWindow],
+        quitting: () => quitting, autoPaste: () => preferences.clipboardAutoPaste,
+        onFallback: (reason) => {
+          if (quitting) return;
+          notify(reason === "password"
+            ? "已复制到剪贴板（密码框请手动粘贴）"
+            : "已复制到剪贴板（终端/隐私应用需手动粘贴）");
+        } });
+      updater = new DesktopUpdater({
+        currentVersion: app.getVersion(),
+        isPackaged: app.isPackaged,
+        exePath: process.execPath,
+        quitApp: () => app.quit(),
+        onChange: (status) => send(settingsWindow, "updater", status),
+      });
       module.exports.clipboardHistory = clipboardHistory;
       module.exports.clipboardUI = clipboardUI;
+      module.exports.updater = updater;
       registerIPC();
       applyAppearance();
       nativeTheme.on("updated", applyAppearance);
@@ -924,6 +1088,7 @@ else {
           { label: "静默 OCR", click: () => invokeAction("silent") },
           { label: "剪贴板历史", click: () => invokeAction("clipboardHistory") },
           { type: "separator" },
+          { label: "检查更新…", click: () => { void showSettings("about"); void updater?.checkForUpdates(); } },
           { label: "设置…", click: () => void showSettings() },
           { label: "退出", click: () => app.quit() },
         ]),

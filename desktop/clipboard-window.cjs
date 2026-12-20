@@ -5,9 +5,11 @@ const { promisify } = require("node:util");
 const { roundedRegion } = require("./window-appearance.cjs");
 
 class ClipboardWindow {
-  constructor({ history, chrome, primaryWindows, quitting }) {
+  constructor({ history, chrome, primaryWindows, quitting, autoPaste, onFallback }) {
     this.history = history; this.chrome = chrome;
     this.primaryWindows = primaryWindows; this.quitting = quitting;
+    this.autoPaste = autoPaste || (() => true);
+    this.onFallback = onFallback;
   }
   async create() {
     if (this.window && !this.window.isDestroyed()) return this.loading;
@@ -61,32 +63,38 @@ class ClipboardWindow {
     this.window.setResizable(true); this.window.setBounds({ ...bounds, y, height }); this.window.setResizable(false);
     this.window.setShape(roundedRegion(bounds.width, height)); this.chrome?.round(this.window);
   }
-  async restore() {
+  async restore(paste = false) {
     const target = this.target;
     if (!target || !/^[0-9]+$/.test(target.hwnd) || !Number.isInteger(target.pid) || !target.pid ||
         !this.window || this.window.isDestroyed() || this.quitting()) return { restored: false };
+    let isOwnWindow = false;
     for (const window of this.primaryWindows()) {
       if (!window || window.isDestroyed()) continue;
       const handle = window.getNativeWindowHandle();
       const hwnd = handle.length >= 8 ? handle.readBigUInt64LE().toString() : String(handle.readUInt32LE());
-      if (hwnd === target.hwnd && !window.isVisible()) window.showInactive();
+      if (hwnd === target.hwnd) {
+        isOwnWindow = true;
+        if (!window.isVisible()) window.showInactive();
+      }
     }
     const handle = this.window.getNativeWindowHandle();
     const sender = handle.length >= 8 ? handle.readBigUInt64LE().toString() : String(handle.readUInt32LE());
     const helper = app.isPackaged ? path.join(process.resourcesPath, "SelectionCapture.exe")
       : path.join(__dirname, "native", "bin", "SelectionCapture.exe");
+    const args = ["--restore", target.hwnd, String(target.pid), sender];
+    if (paste && !isOwnWindow) args.push("--paste");
     try {
-      const { stdout } = await promisify(execFile)(helper, ["--restore", target.hwnd, String(target.pid), sender],
+      const { stdout } = await promisify(execFile)(helper, args,
         { windowsHide: true, timeout: 3000, encoding: "utf8", maxBuffer: 4096 });
       return JSON.parse(stdout);
     } catch { return { restored: false }; }
   }
   async hide(restore = true) {
     if (!this.window || this.window.isDestroyed()) return;
-    if (restore && this.window.isVisible()) await this.restore();
+    if (restore && this.window.isVisible()) await this.restore(false);
     if (!this.window.isDestroyed()) this.window.hide();
   }
-  async use(id) {
+  async use(id, options = {}) {
     if (this.using) return;
     this.using = true;
     try {
@@ -100,9 +108,13 @@ class ClipboardWindow {
       } finally {
         await this.history.request("suspend", false).catch(() => {});
       }
-      await this.restore();
+      const wantPaste = typeof options?.paste === "boolean" ? options.paste : Boolean(this.autoPaste());
+      const res = await this.restore(wantPaste);
       await this.hide(false);
-      return { copied: true };
+      if (wantPaste && res?.pasteFallbackReason) {
+        this.onFallback?.(res.pasteFallbackReason);
+      }
+      return { copied: true, pasted: Boolean(res?.pasted), fallbackReason: res?.pasteFallbackReason || null };
     } finally { this.using = false; }
   }
   changed(status) {

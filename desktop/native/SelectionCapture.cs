@@ -5,10 +5,11 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Windows.Automation;
+using System.Windows.Automation.Text;
 using System.Windows.Forms;
 using System.Web.Script.Serialization;
 
-// Runs without a window, before Liuli activates its panel. No document-wide text is read.
+// Runs without a window, before Liuli activates its panel.
 internal static class SelectionCapture
 {
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
@@ -20,6 +21,7 @@ internal static class SelectionCapture
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
     [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint threadId, ref GUITHREADINFO info);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder buffer, int maxCount);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder buffer, int maxCount);
     [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr window, int index);
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
@@ -47,6 +49,13 @@ internal static class SelectionCapture
         }};
     }
 
+    static readonly string[] Terminals = new[] {
+        "windowsterminal", "openconsole", "conhost", "cmd", "powershell", "pwsh", "mintty", "wezterm-gui", "alacritty"
+    };
+    static readonly string[] PrivacyApps = new[] {
+        "1password", "bitwarden", "keepass", "keepassxc", "lastpass", "dashlane"
+    };
+
     [STAThread]
     static void Main(string[] args)
     {
@@ -56,27 +65,71 @@ internal static class SelectionCapture
                 var target = new IntPtr(Int64.Parse(args[1]));
                 uint expected = UInt32.Parse(args[2]), actual;
                 var sender = new IntPtr(Int64.Parse(args[3]));
+                bool wantPaste = args.Length >= 5 && args[4] == "--paste";
                 WaitForModifiers();
                 var current = GetForegroundWindow();
-                GetWindowThreadProcessId(target, out actual);
+                uint targetThread = GetWindowThreadProcessId(target, out actual);
                 bool restored = IsWindow(target) && actual == expected && (current == sender || current == target);
                 if (restored && IsIconic(target)) ShowWindow(target, 9);
                 if (restored) {
                     restored = IsWindowVisible(target) && (current == target || SetForegroundWindow(target));
-                    Thread.Sleep(35);
+                    Thread.Sleep(40);
                     restored = restored && GetForegroundWindow() == target;
                 }
-                Console.Write(new JavaScriptSerializer().Serialize(new { restored }));
+                bool pasted = false;
+                string pasteFallbackReason = null;
+                if (restored && wantPaste) {
+                    string procName = GetProcessLowerName(actual);
+                    if (Array.IndexOf(Terminals, procName) >= 0 || Array.IndexOf(PrivacyApps, procName) >= 0) {
+                        pasteFallbackReason = "terminal_or_privacy";
+                    } else if (IsWin32PasswordControl(targetThread) || IsFocusedPasswordElement()) {
+                        pasteFallbackReason = "password";
+                    } else {
+                        var keys = new[] { Key(0x11, false), Key(0x56, false), Key(0x56, true), Key(0x11, true) };
+                        pasted = SendInput(4, keys, Marshal.SizeOf(typeof(INPUT))) == 4;
+                    }
+                }
+                Console.Write(new JavaScriptSerializer().Serialize(new { restored, pasted, pasteFallbackReason }));
                 return;
             }
+
+            bool contextOnly = args.Length >= 1 && args[0] == "--context-only";
+            bool copyOnly = args.Length >= 1 && args[0] == "--copy-only";
+
             var foreground = GetForegroundWindow();
-            if (foreground == IntPtr.Zero)
+            if (foreground == IntPtr.Zero) {
+                if (contextOnly) {
+                    Console.Write(new JavaScriptSerializer().Serialize(new { reading = (object)null }));
+                    return;
+                }
                 throw new InvalidOperationException("未读取到选中文字，请先选中文字再按划词快捷键。");
+            }
+
             uint owner;
             uint foregroundThread = GetWindowThreadProcessId(foreground, out owner);
-            if (IsWin32PasswordControl(foregroundThread))
+            string processName = GetProcessLowerName(owner);
+            bool isPrivacyApp = Array.IndexOf(PrivacyApps, processName) >= 0;
+
+            if (!contextOnly && IsWin32PasswordControl(foregroundThread))
                 throw new InvalidOperationException("不能读取密码输入框。");
+
+            string appDisplay = isPrivacyApp ? "" : GetAppDisplayName(owner, processName);
+            string winTitle = isPrivacyApp ? "" : ReadWindowTitle(foreground);
+
+            if (contextOnly) {
+                if (isPrivacyApp || IsWin32PasswordControl(foregroundThread) || IsFocusedPasswordElement()) {
+                    Console.Write(new JavaScriptSerializer().Serialize(new { reading = (object)null }));
+                } else {
+                    Console.Write(new JavaScriptSerializer().Serialize(new {
+                        reading = BuildReading(appDisplay, winTitle, "", "")
+                    }));
+                }
+                return;
+            }
+
             string selected = null;
+            string nearby = "";
+            string docUrl = "";
             bool password = false;
             // A broken accessibility provider must not hold the shortcut indefinitely.
             var reader = new Thread(() => {
@@ -85,18 +138,43 @@ internal static class SelectionCapture
                     if (element == null) return;
                     password = element.Current.IsPassword;
                     if (password) return;
-                    for (int i = 0; element != null && i < 5; i++) {
+                    var cur = element;
+                    for (int i = 0; cur != null && i < 5; i++) {
                         object pattern;
-                        if (element.TryGetCurrentPattern(TextPattern.Pattern, out pattern)) {
+                        if (cur.TryGetCurrentPattern(TextPattern.Pattern, out pattern)) {
+                            var tp = (TextPattern)pattern;
+                            var ranges = tp.GetSelection();
                             var text = new StringBuilder();
-                            foreach (var range in ((TextPattern)pattern).GetSelection())
+                            TextPatternRange firstRange = null;
+                            foreach (var range in ranges) {
+                                if (firstRange == null) firstRange = range;
                                 text.Append(range.GetText(100000));
+                            }
                             if (!String.IsNullOrWhiteSpace(text.ToString())) {
                                 selected = text.ToString();
-                                return;
+                                if (!isPrivacyApp && firstRange != null) {
+                                    try {
+                                        var expanded = firstRange.Clone();
+                                        expanded.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, -320);
+                                        expanded.MoveEndpointByUnit(TextPatternRangeEndpoint.End, TextUnit.Character, 320);
+                                        nearby = Clip(expanded.GetText(900), 800);
+                                    } catch { }
+                                }
+                                break;
                             }
                         }
-                        element = TreeWalker.ControlViewWalker.GetParent(element);
+                        if (!isPrivacyApp && String.IsNullOrEmpty(docUrl)) {
+                            object vp;
+                            if (cur.TryGetCurrentPattern(ValuePattern.Pattern, out vp)) {
+                                string val = ((ValuePattern)vp).Current.Value ?? "";
+                                if (val.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                                    val.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+                                    val.StartsWith("file://", StringComparison.OrdinalIgnoreCase)) {
+                                    docUrl = val;
+                                }
+                            }
+                        }
+                        cur = TreeWalker.ControlViewWalker.GetParent(cur);
                     }
                 } catch { }
             });
@@ -107,25 +185,71 @@ internal static class SelectionCapture
             if (password) throw new InvalidOperationException("不能读取密码输入框。");
             if (GetForegroundWindow() != foreground)
                 throw new InvalidOperationException("当前应用已切换，请重新选择文字后按快捷键。");
-            if (args.Length == 0 && !String.IsNullOrWhiteSpace(selected)) {
-                Write(selected, "accessibility", null);
+
+            var readingObj = isPrivacyApp ? null : BuildReading(appDisplay, winTitle, docUrl, nearby);
+
+            if (!copyOnly && !String.IsNullOrWhiteSpace(selected)) {
+                Write(selected, "accessibility", null, readingObj);
                 return;
             }
-            string processName = "";
-            try {
-                if (owner != 0)
-                    processName = Process.GetProcessById((int)owner).ProcessName.ToLowerInvariant();
-            } catch { }
             // Ctrl+C interrupts jobs in terminals; only use their accessibility selection.
-            if (Array.IndexOf(new[] { "windowsterminal", "openconsole", "conhost", "cmd", "powershell", "pwsh", "mintty", "wezterm-gui", "alacritty" }, processName) >= 0)
+            if (Array.IndexOf(Terminals, processName) >= 0)
                 throw new InvalidOperationException("终端未提供选中文字，请复制后使用卡片中的粘贴文本。");
             selected = CopySelection(foreground);
             if (String.IsNullOrWhiteSpace(selected))
                 throw new InvalidOperationException("未读取到选中文字，请先选中文字再按划词快捷键。");
-            Write(selected, "copy", null);
+            Write(selected, "copy", null, readingObj);
         } catch (Exception error) {
-            Write(null, null, error.Message);
+            Write(null, null, error.Message, null);
         }
+    }
+
+    static object BuildReading(string appName, string windowTitle, string url, string nearbyText)
+    {
+        if (String.IsNullOrWhiteSpace(appName) && String.IsNullOrWhiteSpace(windowTitle) &&
+            String.IsNullOrWhiteSpace(url) && String.IsNullOrWhiteSpace(nearbyText))
+            return null;
+        return new {
+            appName = appName ?? "",
+            windowTitle = windowTitle ?? "",
+            url = url ?? "",
+            nearbyText = nearbyText ?? ""
+        };
+    }
+
+    static string GetProcessLowerName(uint pid)
+    {
+        if (pid == 0) return "";
+        try { return Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant(); }
+        catch { return ""; }
+    }
+
+    static string GetAppDisplayName(uint pid, string fallback)
+    {
+        if (pid == 0) return fallback;
+        try {
+            var proc = Process.GetProcessById((int)pid);
+            string desc = proc.MainModule != null && proc.MainModule.FileVersionInfo != null
+                ? proc.MainModule.FileVersionInfo.FileDescription
+                : null;
+            return !String.IsNullOrWhiteSpace(desc) ? desc.Trim() : proc.ProcessName;
+        } catch {
+            return fallback;
+        }
+    }
+
+    static string ReadWindowTitle(IntPtr hwnd)
+    {
+        var sb = new StringBuilder(256);
+        int len = GetWindowText(hwnd, sb, sb.Capacity);
+        return len > 0 ? sb.ToString().Trim() : "";
+    }
+
+    static string Clip(string raw, int max)
+    {
+        if (String.IsNullOrWhiteSpace(raw)) return "";
+        string t = raw.Trim();
+        return t.Length <= max ? t : t.Substring(0, max) + "…";
     }
 
     static string CopySelection(IntPtr foreground)
@@ -212,6 +336,22 @@ internal static class SelectionCapture
         return (GetWindowLong(info.hwndFocus, -16) & 0x0020) != 0;
     }
 
+    static bool IsFocusedPasswordElement()
+    {
+        bool isPwd = false;
+        var probe = new Thread(() => {
+            try {
+                var el = AutomationElement.FocusedElement;
+                if (el != null && el.Current.IsPassword) isPwd = true;
+            } catch { }
+        });
+        probe.IsBackground = true;
+        probe.SetApartmentState(ApartmentState.MTA);
+        probe.Start();
+        probe.Join(160);
+        return isPwd;
+    }
+
     static void WaitForModifiers()
     {
         var timer = Stopwatch.StartNew();
@@ -231,7 +371,7 @@ internal static class SelectionCapture
             catch (ExternalException) { if (attempt >= 8) throw; Thread.Sleep(25); }
         }
     }
-    static void Write(string text, string method, string error) {
-        Console.Write(new JavaScriptSerializer().Serialize(new { text, method, error }));
+    static void Write(string text, string method, string error, object reading) {
+        Console.Write(new JavaScriptSerializer().Serialize(new { text, method, error, reading }));
     }
 }

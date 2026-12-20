@@ -142,4 +142,58 @@ struct FollowUpMessage: Identifiable, Equatable, Sendable {
     var id: String
     var role: Role
     var text: String
+    var wikiRefs: [WikiRefItem] = []
+}
+
+enum PanelFontScale: String, CaseIterable, Identifiable, Codable, Sendable {
+    case compact
+    case standard
+    case comfortable
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .compact: "紧凑"
+        case .standard: "标准"
+        case .comfortable: "舒适"
+        }
+    }
+
+    var delta: CGFloat {
+        switch self {
+        case .compact: -1.5
+        case .standard: 0
+        case .comfortable: 1.5
+        }
+    }
+}
+
+struct VocabItem: Codable, Identifiable, Equatable, Sendable {
+    var id: String { source.lowercased() }
+    var source: String
+    var target: String?
+    var phonetic: String?
+    var pos: [String]?
+    var contextMeaning: String?
+    var example: String?
+    var exampleTranslation: String?
+}
+
+struct WikiRefItem: Codable, Identifiable, Equatable, Sendable {
+    var id: String { fullPath.isEmpty ? "\(vault):\(path)" : fullPath }
+    var vault: String
+    var path: String
+    var fullPath: String
+    var title: String
+}
+
+struct WikiCaptureResponse: Codable, Sendable {
+    var ok: Bool
+    var action: String
+    var vault: String
+    var path: String
+    var fullPath: String
+    var title: String
+    var summary: String
 }

@@ -1,5 +1,5 @@
 import { packager } from "@electron/packager";
-import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { includeRuntimeFile } from "../runtime-files.cjs";
@@ -66,7 +66,16 @@ const outputs = await packager({
     ProductName: "Liuli",
   },
 });
+const KEEP_LOCALES = new Set(["en-US.pak", "zh-CN.pak", "zh-TW.pak"]);
 for (const output of outputs) {
+  const localesDir = path.join(output, "locales");
+  try {
+    for (const file of await readdir(localesDir)) {
+      if (file.endsWith(".pak") && !KEEP_LOCALES.has(file)) {
+        await rm(path.join(localesDir, file), { force: true });
+      }
+    }
+  } catch {}
   await cp(path.join(root, "LICENSE"), path.join(output, "LICENSE-Liuli.txt"));
   await writeFile(
     path.join(output, "使用说明.txt"),

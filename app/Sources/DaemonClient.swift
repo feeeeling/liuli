@@ -61,8 +61,22 @@ actor DaemonClient {
         var context: String?
         var reading: String?
         var wikiRoot: String?
+        var wikiRoots: [String]?
+        var defaultWikiRoot: String?
+        var includeVocab: Bool = false
+        var noCache: Bool = false
         var imageBase64: String?
         var mimeType: String?
+        var targetLang: String
+    }
+
+    struct WikiCapturePayload: Encodable {
+        var term: String?
+        var content: String
+        var context: String?
+        var reading: String?
+        var wikiRoots: [String]?
+        var defaultWikiRoot: String?
         var targetLang: String
     }
 
@@ -184,12 +198,35 @@ actor DaemonClient {
         _ = try? await session.data(for: request)
     }
 
+    func captureWiki(_ payload: WikiCapturePayload) async throws -> WikiCaptureResponse {
+        var request = try requestFor("/v1/wiki/capture")
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(payload)
+        request.timeoutInterval = 60
+        applyAuth(&request)
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw DaemonError.invalidResponse }
+        guard (200 ..< 300).contains(http.statusCode) else {
+            if let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String {
+                throw DaemonError.server(message)
+            }
+            throw DaemonError.http(http.statusCode)
+        }
+        return try decode(WikiCaptureResponse.self, from: data)
+    }
+
     func completedText(_ task: TaskRequest) async throws -> String {
         try await stream(task) { _ in }
     }
 
     @discardableResult
-    func stream(_ task: TaskRequest, onDelta: @escaping @Sendable (String) async -> Void) async throws -> String {
+    func stream(
+        _ task: TaskRequest,
+        onVocab: (@Sendable ([VocabItem]) async -> Void)? = nil,
+        onWikiRefs: (@Sendable ([WikiRefItem]) async -> Void)? = nil,
+        onDelta: @escaping @Sendable (String) async -> Void
+    ) async throws -> String {
         var request = try requestFor("/v1/task")
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -199,6 +236,8 @@ actor DaemonClient {
             "mode": task.mode.rawValue,
             "action": task.action,
             "keepSession": task.keepSession,
+            "includeVocab": task.includeVocab,
+            "noCache": task.noCache,
             "targetLang": task.targetLang,
         ]
         if let id = task.conversationId { payload["conversationId"] = id }
@@ -206,6 +245,8 @@ actor DaemonClient {
         if let context = task.context { payload["context"] = context }
         if let reading = task.reading { payload["reading"] = reading }
         if let wikiRoot = task.wikiRoot { payload["wikiRoot"] = wikiRoot }
+        if let wikiRoots = task.wikiRoots, !wikiRoots.isEmpty { payload["wikiRoots"] = wikiRoots }
+        if let defaultWiki = task.defaultWikiRoot, !defaultWiki.isEmpty { payload["defaultWikiRoot"] = defaultWiki }
         if let image = task.imageBase64 { payload["imageBase64"] = image }
         if let mime = task.mimeType { payload["mimeType"] = mime }
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
@@ -225,11 +266,31 @@ actor DaemonClient {
                     assembled += text
                     await onDelta(text)
                 }
+            case "vocab":
+                if let onVocab,
+                   let itemsObj = json["items"],
+                   let data = try? JSONSerialization.data(withJSONObject: itemsObj),
+                   let items = try? JSONDecoder().decode([VocabItem].self, from: data)
+                {
+                    await onVocab(items)
+                }
+            case "wiki_refs":
+                if let onWikiRefs,
+                   let refsObj = json["refs"],
+                   let data = try? JSONSerialization.data(withJSONObject: refsObj),
+                   let refs = try? JSONDecoder().decode([WikiRefItem].self, from: data)
+                {
+                    await onWikiRefs(refs)
+                }
             case "done":
-                guard let text = json["text"] as? String, text.hasPrefix(assembled) else {
+                guard let text = json["text"] as? String else {
                     throw DaemonError.invalidResponse
                 }
-                if text != assembled { await onDelta(String(text.dropFirst(assembled.count))) }
+                if text.hasPrefix(assembled) {
+                    if text != assembled {
+                        await onDelta(String(text.dropFirst(assembled.count)))
+                    }
+                }
                 assembled = text
             case "error":
                 throw DaemonError.server((json["message"] as? String) ?? "daemon error")

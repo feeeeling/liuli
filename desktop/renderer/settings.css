@@ -24,6 +24,18 @@ h2 { font-size: 11px; font-weight: 600; color: var(--secondary); margin: 0 0 7px
 .path-field { display: flex; gap: 6px; }
 .path-field input { flex: 1; min-width: 0; }
 .path-field button { flex-shrink: 0; font-size: 11px; }
+.wiki-vault-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.wiki-vault-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 9px; border-radius: 7px; background: var(--subtle); }
+.wiki-vault-meta { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.wiki-vault-title { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; }
+.wiki-vault-badge { font-size: 9.5px; font-weight: 600; color: var(--accent); background: #007aff1a; padding: 1px 6px; border-radius: 999px; }
+.wiki-vault-path { font-size: 10.5px; color: var(--secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wiki-vault-buttons { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.wiki-vault-buttons button { font-size: 10.5px; padding: 3px 7px; }
+.wiki-actions { justify-content: flex-start; margin-top: 8px; }
+.update-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.update-actions button { font-size: 11px; }
+.update-notes { margin: 8px 0 0; padding: 8px 10px; border-radius: 7px; background: var(--subtle); font-family: inherit; font-size: 11px; line-height: 1.55; color: var(--secondary); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 150px; overflow-y: auto; }
 .save-state { font-size: 11px; color: var(--tertiary); margin: 4px 0; }
 .model-status { display: flex; align-items: center; justify-content: space-between; margin-top: 12px; gap: 12px; }
 #status { font-size: 11px; color: var(--secondary); }
@@ -45,7 +57,6 @@ kbd { font-family: inherit; font-size: 11px; color: var(--secondary); background
 .settings-footer > div { display: flex; gap: 8px; align-items: center; }
 .settings-footer button { font-size: 11px; }
 .reduced-transparency .settings-group { background: var(--settings); }
-
 
 .history-entry { display: block; text-align: left; width: 100%; white-space: pre-wrap; font-size: 12px; margin: 6px 0; padding: 8px; }
 #history-list { max-height: 240px; overflow: auto; padding-top: 8px; }

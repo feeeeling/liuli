@@ -37,6 +37,10 @@
             <div><label for="theme">主题</label><p>应用于设置、翻译卡片和剪贴板历史</p></div>
             <select id="theme" aria-label="主题"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select>
           </div>
+          <div class="setting-row">
+            <div><label for="panel-font-scale">面板字号</label><p>实时调整悬浮翻译卡片与剪贴板历史文字密度</p></div>
+            <select id="panel-font-scale" aria-label="面板字号"><option value="compact">紧凑</option><option value="standard">标准</option><option value="comfortable">舒适</option></select>
+          </div>
         </div>
         <div class="settings-group">
           <h2>翻译</h2>
@@ -55,6 +59,14 @@
               <option value="zh-TW">繁體中文</option>
             </select>
           </div>
+          <label class="setting-row">
+            <div><span>智能词典双向高亮与悬停释义</span><p>原文与译文联动高亮重点词汇，悬停查看音标、语境义与例句；复制译文仍保持纯净文本</p></div>
+            <input id="enable-dictionary" type="checkbox" role="switch" />
+          </label>
+          <label class="setting-row">
+            <div><span>阅读上下文感知</span><p>结合来源应用、窗口标题与选区前后段落辅助消歧；自动跳过密码框与隐私应用</p></div>
+            <input id="enable-context" type="checkbox" role="switch" />
+          </label>
         </div>
         <div class="settings-group">
           <h2>悬浮卡片</h2>
@@ -76,27 +88,49 @@
         <div id="clipboard-settings" class="settings-group">
           <h2>剪贴板</h2>
           <label class="setting-row"><div><span>记录复制历史</span><p>文字和图片仅加密保存在本机，不发送给模型</p></div><input id="clipboard-enabled" type="checkbox" role="switch"/></label>
+          <label class="setting-row"><div><span>选中记录后直接粘贴到原窗口</span><p>Enter / 单击直接粘贴，Shift+Enter 仅复制；终端与密码框自动降级为仅复制</p></div><input id="clipboard-auto-paste" type="checkbox" role="switch"/></label>
           <div class="setting-row"><div><label for="clipboard-limit">保留记录</label><p>达到上限后自动移除最早的记录</p></div><select id="clipboard-limit"><option value="100">100 条</option><option value="500">500 条</option><option value="1000">1000 条</option></select></div>
           <p id="clipboard-state" class="hint" role="status"></p>
           <div class="group-actions"><button id="clear-clipboard" class="text-button">清空剪贴板历史</button><button id="open-clipboard">打开剪贴板历史</button></div>
         </div>
         <div class="settings-group">
-          <h2>追问上下文</h2>
+          <h2>知识库（llm-wiki）</h2>
           <label class="field"
-            >本地 Wiki 目录
+            >默认写入库目录
             <div class="path-field">
               <input
                 id="wiki-root"
                 placeholder="可选，留空则不检索本地文件"
-              /><button id="choose-wiki">选择…</button>
+              /><button id="choose-wiki" type="button">选择…</button>
             </div></label
           >
+          <div id="wiki-vault-list" class="wiki-vault-list" hidden></div>
+          <div class="group-actions wiki-actions">
+            <button id="add-wiki" type="button">添加 Wiki / 笔记目录…</button>
+          </div>
           <p class="hint">
-            解释和追问时，允许模型检索此目录下的 Markdown 页面。
+            首轮翻译自动对齐库内术语；追问支持多库检索与引用溯源；点击「记入 Wiki」将合并或新建词条到默认写入库并更新 index.md 与 log.md。
           </p>
         </div>
         <div class="settings-group"><h2>静默 OCR</h2><label class="setting-row"><div><span>用模型精修</span><p>先用 Windows 本地 OCR 复制，再用视觉模型精修</p></div><input id="enhance-silent" type="checkbox" role="switch"/></label></div>
         <div class="settings-group"><h2>历史</h2><p class="hint">最近 40 条结果保存在本机，图片不保存。</p><details><summary>查看最近结果</summary><div id="history-list"></div></details><button id="clear-history" class="text-button">清空翻译历史</button></div>
+        <div id="about-settings" class="settings-group">
+          <h2>版本与更新</h2>
+          <div class="setting-row">
+            <div>
+              <span>琉璃 Liuli</span>
+              <p id="update-state" role="status">当前版本 v0.5.0</p>
+            </div>
+            <div class="update-actions">
+              <button id="check-update" type="button">检查更新</button>
+              <button id="install-update" type="button" class="primary" hidden>立即下载并更新</button>
+            </div>
+          </div>
+          <pre id="update-notes" class="update-notes" hidden></pre>
+          <div id="update-link-row" class="group-actions" hidden>
+            <button id="open-release" type="button" class="text-button">查看 GitHub Release 说明 →</button>
+          </div>
+        </div>
         <p id="save-state" class="save-state" role="status">
           更改会自动保存到本机
         </p>
@@ -219,6 +253,6 @@
         <p class="hint">截图快捷键会直接进入框选；Esc 或右键取消。也支持粘贴、选择图片。</p>
       </section>
     </main>
-    <footer class="settings-footer"><span>琉璃 · v0.4.5</span><div><button id="preview-panel">打开翻译卡片</button><button id="quit" class="text-button">退出琉璃</button></div></footer>
+    <footer class="settings-footer"><span>琉璃 · v0.5.0</span><div><button id="preview-panel">打开翻译卡片</button><button id="quit" class="text-button">退出琉璃</button></div></footer>
   </body>
 </html>

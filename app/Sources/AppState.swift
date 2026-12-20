@@ -7,14 +7,21 @@ import Observation
 @Observable
 final class AppState {
     let clipboardHistory = ClipboardHistory()
+    let speech = SpeechController()
+    let updater = AppUpdater()
     var mode: TaskMode = .translate
     var targetLang: TargetLang = .zh
+    var panelFontScale: PanelFontScale = .standard
+    var enableDictionaryHighlight = true
+    var enableContextAwareness = true
     var sourceText = ""
     var resultText = ""
     var isStreaming = false
+    var isRecognizingLocalOCR = false
     var isPinned = false
     var isPanelVisible = false
     var needsKeyWindow = false
+    var isEditingSource = false
     var screenshot: NSImage?
     var status = "启动中…"
     var lastError: String?
@@ -46,7 +53,14 @@ final class AppState {
     var streamingFollowUp = false
     var canContinueSession = false
     var readingSnapshot = ReadingSnapshot()
+    var contextDismissedForTurn = false
+    var vocabItems: [VocabItem] = []
+    var wikiRefs: [WikiRefItem] = []
+    var isCapturingWiki = false
+    var capturedWikiKeys: Set<String> = []
     var wikiRoot = ""
+    var wikiRoots: [String] = []
+    var defaultWikiRoot = ""
 
     var onShowPanel: (() -> Void)?
     var onHidePanel: (() -> Void)?
@@ -70,9 +84,26 @@ final class AppState {
         {
             targetLang = lang
         }
+        if let storedScale = defaults.string(forKey: "liuli.panelFontScale"),
+           let scale = PanelFontScale(rawValue: storedScale)
+        {
+            panelFontScale = scale
+        }
         selectedModelID = defaults.string(forKey: "liuli.model") ?? ""
         enhanceSilentOCR = defaults.object(forKey: "liuli.enhanceSilentOCR") as? Bool ?? true
-        wikiRoot = defaults.string(forKey: "liuli.wikiRoot") ?? WikiLookup.defaultRoot()
+        enableDictionaryHighlight = defaults.object(forKey: "liuli.enableDictionaryHighlight") as? Bool ?? true
+        enableContextAwareness = defaults.object(forKey: "liuli.enableContextAwareness") as? Bool ?? true
+        let legacyWiki = (defaults.string(forKey: "liuli.wikiRoot") ?? WikiLookup.defaultRoot())
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        wikiRoot = legacyWiki
+        if let storedRoots = defaults.stringArray(forKey: "liuli.wikiRoots") {
+            wikiRoots = storedRoots.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        } else if !legacyWiki.isEmpty {
+            wikiRoots = [legacyWiki]
+        }
+        let storedDefault = (defaults.string(forKey: "liuli.defaultWikiRoot") ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        defaultWikiRoot = !storedDefault.isEmpty ? storedDefault : (wikiRoots.first ?? "")
         history = historyStore.load()
         let storedW = defaults.double(forKey: "liuli.panelW")
         let storedH = defaults.double(forKey: "liuli.panelH")
@@ -123,20 +154,84 @@ final class AppState {
 
     func relaunch() {
         let path = Bundle.main.bundlePath
+        let pid = String(ProcessInfo.processInfo.processIdentifier)
         let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        task.arguments = ["-n", path]
+        task.executableURL = URL(fileURLWithPath: "/bin/sh")
+        task.arguments = [
+            "-c",
+            #"for _ in $(seq 1 100); do kill -0 "$1" 2>/dev/null || break; sleep 0.1; done; /usr/bin/open "$2""#,
+            "--",
+            pid,
+            path,
+        ]
+        task.standardOutput = FileHandle.nullDevice
+        task.standardError = FileHandle.nullDevice
         try? task.run()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-            NSApp.terminate(nil)
+        NSApp.terminate(nil)
+    }
+
+    var activeWikiRoots: [String] {
+        var result: [String] = []
+        for item in wikiRoots {
+            let trimmed = item.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, !result.contains(trimmed) {
+                result.append(trimmed)
+            }
         }
+        let legacy = wikiRoot.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !legacy.isEmpty, !result.contains(legacy) {
+            result.append(legacy)
+        }
+        return result
+    }
+
+    var effectiveDefaultWikiRoot: String {
+        let def = defaultWikiRoot.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !def.isEmpty, activeWikiRoots.contains(def) { return def }
+        return activeWikiRoots.first ?? def
+    }
+
+    func addWikiRoot(_ path: String) {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if !wikiRoots.contains(trimmed) {
+            wikiRoots.append(trimmed)
+        }
+        if defaultWikiRoot.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            defaultWikiRoot = trimmed
+        }
+        wikiRoot = effectiveDefaultWikiRoot
+        persist()
+    }
+
+    func removeWikiRoot(_ path: String) {
+        wikiRoots.removeAll { $0 == path }
+        if defaultWikiRoot == path {
+            defaultWikiRoot = wikiRoots.first ?? ""
+        }
+        wikiRoot = effectiveDefaultWikiRoot
+        persist()
+    }
+
+    func setDefaultWiki(_ path: String) {
+        defaultWikiRoot = path
+        if !wikiRoots.contains(path), !path.isEmpty {
+            wikiRoots.insert(path, at: 0)
+        }
+        wikiRoot = effectiveDefaultWikiRoot
+        persist()
     }
 
     func persist() {
         defaults.set(targetLang.rawValue, forKey: "liuli.targetLang")
+        defaults.set(panelFontScale.rawValue, forKey: "liuli.panelFontScale")
         defaults.set(selectedModelID, forKey: "liuli.model")
         defaults.set(enhanceSilentOCR, forKey: "liuli.enhanceSilentOCR")
-        defaults.set(wikiRoot, forKey: "liuli.wikiRoot")
+        defaults.set(enableDictionaryHighlight, forKey: "liuli.enableDictionaryHighlight")
+        defaults.set(enableContextAwareness, forKey: "liuli.enableContextAwareness")
+        defaults.set(activeWikiRoots, forKey: "liuli.wikiRoots")
+        defaults.set(effectiveDefaultWikiRoot, forKey: "liuli.defaultWikiRoot")
+        defaults.set(effectiveDefaultWikiRoot, forKey: "liuli.wikiRoot")
         if let size = panelManualSize {
             defaults.set(size.width, forKey: "liuli.panelW")
             defaults.set(size.height, forKey: "liuli.panelH")
@@ -179,7 +274,9 @@ final class AppState {
         streamTask?.cancel()
         streamTask = nil
         isStreaming = false
+        isRecognizingLocalOCR = false
         streamingFollowUp = false
+        speech.stop()
         if abortDaemon && hadStream {
             Task { await DaemonClient.shared.abort() }
         }
@@ -196,7 +293,15 @@ final class AppState {
         showAccessibilityRecovery = false
         resetFollowUp()
         captureReadingSnapshot()
+        isEditingSource = true
         needsKeyWindow = true
+        showPanel()
+    }
+
+    func beginEditingSource() {
+        isEditingSource = true
+        needsKeyWindow = true
+        NSApp.activate(ignoringOtherApps: true)
         showPanel()
     }
 
@@ -205,7 +310,68 @@ final class AppState {
     }
 
     func retry() {
-        Task { await runCurrentTask() }
+        Task { await runCurrentTask(bypassCache: true) }
+    }
+
+    func openWikiPath(_ rawPath: String) {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let fileURL = URL(fileURLWithPath: (trimmed as NSString).expandingTildeInPath).standardizedFileURL
+        let ext = fileURL.pathExtension.lowercased()
+        guard ["md", "markdown", "txt"].contains(ext) else { return }
+        let allowed = activeWikiRoots.contains { root in
+            let baseURL = URL(fileURLWithPath: (root as NSString).expandingTildeInPath).standardizedFileURL
+            let prefix = baseURL.path.hasSuffix("/") ? baseURL.path : baseURL.path + "/"
+            return fileURL.path.hasPrefix(prefix)
+        }
+        guard allowed else { return }
+        NSWorkspace.shared.open(fileURL)
+    }
+
+    func openWikiRef(_ ref: WikiRefItem) {
+        openWikiPath(ref.fullPath)
+    }
+
+    func dismissCurrentContext() {
+        contextDismissedForTurn = true
+    }
+
+    func captureToWiki(term: String? = nil, content: String, feedbackKey: String) {
+        guard !isCapturingWiki else { return }
+        let clean = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        guard !effectiveDefaultWikiRoot.isEmpty else {
+            lastError = "请先到「设置 → 通用 → 知识库」添加并指定默认 llm-wiki 目录"
+            return
+        }
+        isCapturingWiki = true
+        let payload = DaemonClient.WikiCapturePayload(
+            term: term,
+            content: clean,
+            context: followUpContext(),
+            reading: activeReadingText,
+            wikiRoots: activeWikiRoots,
+            defaultWikiRoot: effectiveDefaultWikiRoot,
+            targetLang: targetLang.rawValue
+        )
+        Task {
+            defer { isCapturingWiki = false }
+            do {
+                let res = try await DaemonClient.shared.captureWiki(payload)
+                capturedWikiKeys.insert(feedbackKey)
+                let verb = res.action == "updated" ? "已合并更新" : "已新建词条"
+                let targetPath = res.fullPath
+                Toast.show("\(verb)：\(res.title)（点击打开）", action: targetPath.isEmpty ? nil : { [weak weakSelf = self] in
+                    weakSelf?.openWikiPath(targetPath)
+                })
+                let ref = WikiRefItem(vault: res.vault, path: res.path, fullPath: res.fullPath, title: res.title)
+                if !wikiRefs.contains(where: { $0.id == ref.id }) {
+                    wikiRefs.append(ref)
+                }
+            } catch {
+                lastError = "记入 Wiki 失败：\(error.localizedDescription)"
+            }
+        }
     }
 
     func copyResult() {
@@ -227,6 +393,7 @@ final class AppState {
         resetFollowUp()
         isPanelVisible = false
         needsKeyWindow = false
+        isEditingSource = false
         onHidePanel?()
     }
 
@@ -249,6 +416,7 @@ final class AppState {
         lastError = nil
         showAccessibilityRecovery = false
         screenshot = nil
+        isEditingSource = false
         resetFollowUp()
         showPanel()
     }
@@ -452,6 +620,18 @@ final class AppState {
         }
     }
 
+    private var activeReadingText: String? {
+        guard enableContextAwareness, !contextDismissedForTurn else { return nil }
+        let formatted = readingSnapshot.formatted()
+        return formatted.isEmpty ? nil : formatted
+    }
+
+    var activeContextBadge: String? {
+        guard enableContextAwareness, !contextDismissedForTurn, !readingSnapshot.isEmpty else { return nil }
+        let label = readingSnapshot.badgeLabel
+        return label.isEmpty ? nil : label
+    }
+
     private func resetFollowUp() {
         followUpOpen = false
         followUpDraft = ""
@@ -460,10 +640,18 @@ final class AppState {
         canContinueSession = false
         conversationID = UUID().uuidString
         readingSnapshot = ReadingSnapshot()
+        contextDismissedForTurn = false
+        vocabItems = []
+        wikiRefs = []
+        capturedWikiKeys = []
     }
 
-    private func captureReadingSnapshot() {
-        let snap = ReadingCapture.snapshot()
+    private func captureReadingSnapshot(selectedHint: String? = nil) {
+        guard enableContextAwareness else {
+            readingSnapshot = ReadingSnapshot()
+            return
+        }
+        let snap = ReadingCapture.snapshot(around: selectedHint)
         if !snap.isEmpty {
             readingSnapshot = snap
         }
@@ -499,7 +687,8 @@ final class AppState {
             lastError = "没有可解释的内容"
             return
         }
-        let wiki = wikiRoot.trimmingCharacters(in: .whitespacesAndNewlines)
+        let roots = activeWikiRoots
+        let defRoot = effectiveDefaultWikiRoot
 
         let request = DaemonClient.TaskRequest(
             id: UUID().uuidString,
@@ -509,8 +698,10 @@ final class AppState {
             conversationId: conversationID,
             text: text,
             context: context.isEmpty ? nil : context,
-            reading: readingSnapshot.formatted().isEmpty ? nil : readingSnapshot.formatted(),
-            wikiRoot: wiki.isEmpty ? nil : wiki,
+            reading: activeReadingText,
+            wikiRoot: defRoot.isEmpty ? nil : defRoot,
+            wikiRoots: roots.isEmpty ? nil : roots,
+            defaultWikiRoot: defRoot.isEmpty ? nil : defRoot,
             targetLang: targetLang.rawValue
         )
 
@@ -526,7 +717,21 @@ final class AppState {
         streamTask = Task { [weak self] in
             guard let self else { return }
             do {
-                try await DaemonClient.shared.stream(request) { delta in
+                try await DaemonClient.shared.stream(
+                    request,
+                    onWikiRefs: { refs in
+                        await MainActor.run {
+                            guard self.streamGeneration == token,
+                                  let assistantID,
+                                  let index = self.followUpMessages.firstIndex(where: { $0.id == assistantID })
+                            else { return }
+                            self.followUpMessages[index].wikiRefs = refs
+                            for ref in refs where !self.wikiRefs.contains(where: { $0.id == ref.id }) {
+                                self.wikiRefs.append(ref)
+                            }
+                        }
+                    }
+                ) { delta in
                     await MainActor.run {
                         guard self.streamGeneration == token,
                               let assistantID,
@@ -563,6 +768,7 @@ final class AppState {
         mode = .translate
         screenshot = nil
         resetFollowUp()
+        isEditingSource = false
         needsKeyWindow = false
         refreshPermissions()
         clipboardHistory.beginInternalCopy()
@@ -571,9 +777,9 @@ final class AppState {
             triggerKeyCode: triggerKeyCode.map { CGKeyCode($0) }
         )
         clipboardHistory.endInternalCopy()
-        captureReadingSnapshot()
         switch captured {
         case .text(let text):
+            captureReadingSnapshot(selectedHint: text)
             sourceText = text
             resultText = ""
             lastError = nil
@@ -605,15 +811,27 @@ final class AppState {
         clipboardHistory.dismiss(restore: false)
         self.mode = mode
         resetFollowUp()
+        isEditingSource = false
         needsKeyWindow = false
         captureReadingSnapshot()
         guard let image = await captureRegion() else { return }
         screenshot = image
-        sourceText = mode == .latex ? "" : VisionOCR.recognize(image)
+        sourceText = ""
         resultText = ""
         lastError = nil
         showAccessibilityRecovery = false
+        isRecognizingLocalOCR = mode != .latex
+        // Show panel immediately with skeleton state while VisionOCR runs off-main
         showPanel()
+        if mode != .latex {
+            let recognized = await Task.detached(priority: .userInitiated) {
+                VisionOCR.recognize(image)
+            }.value
+            if screenshot === image, sourceText.isEmpty {
+                sourceText = recognized
+            }
+        }
+        isRecognizingLocalOCR = false
         await runCurrentTask()
     }
 
@@ -685,7 +903,7 @@ final class AppState {
         } catch { lastError = "翻译历史清空失败" }
     }
 
-    private func runCurrentTask() async {
+    private func runCurrentTask(bypassCache: Bool = false) async {
         cancelStream(abortDaemon: false)
         let token = streamGeneration
         await DaemonClient.shared.abort()
@@ -695,12 +913,24 @@ final class AppState {
         followUpMessages = []
         streamingFollowUp = false
         canContinueSession = false
+        vocabItems = []
+        wikiRefs = []
+        capturedWikiKeys = []
         conversationID = UUID().uuidString
+        let roots = activeWikiRoots
+        let defRoot = effectiveDefaultWikiRoot
+        let wantVocab = enableDictionaryHighlight && (mode == .translate || mode == .ocrTranslate)
         let request = DaemonClient.TaskRequest(
             id: UUID().uuidString,
             mode: mode,
             conversationId: conversationID,
             text: sourceText.isEmpty ? nil : sourceText,
+            reading: activeReadingText,
+            wikiRoot: defRoot.isEmpty ? nil : defRoot,
+            wikiRoots: roots.isEmpty ? nil : roots,
+            defaultWikiRoot: defRoot.isEmpty ? nil : defRoot,
+            includeVocab: wantVocab,
+            noCache: bypassCache,
             imageBase64: screenshot.flatMap { ScreenCapture.jpegBase64($0) },
             mimeType: screenshot == nil ? nil : "image/jpeg",
             targetLang: targetLang.rawValue
@@ -711,22 +941,47 @@ final class AppState {
         }
 
         isStreaming = true
+        isEditingSource = false
         resultText = ""
         lastError = nil
         status = "生成中…"
 
         streamTask = Task { [weak self] in
             guard let self else { return }
+            var rawStream = ""
             do {
-                try await DaemonClient.shared.stream(request) { delta in
+                try await DaemonClient.shared.stream(
+                    request,
+                    onVocab: { items in
+                        await MainActor.run {
+                            guard self.streamGeneration == token else { return }
+                            self.vocabItems = items
+                        }
+                    },
+                    onWikiRefs: { refs in
+                        await MainActor.run {
+                            guard self.streamGeneration == token else { return }
+                            self.wikiRefs = refs
+                        }
+                    }
+                ) { delta in
                     await MainActor.run {
                         guard self.streamGeneration == token else { return }
-                        self.resultText += delta
+                        rawStream += delta
+                        if self.mode == .ocrTranslate {
+                            let live = OcrTranslateSplit.parseStreaming(rawStream)
+                            if let src = live.source, !src.isEmpty {
+                                self.sourceText = src
+                            }
+                            self.resultText = live.translation
+                        } else {
+                            self.resultText = rawStream
+                        }
                     }
                 }
                 guard self.streamGeneration == token else { return }
                 if self.mode == .ocrTranslate {
-                    let split = OcrTranslateSplit.parse(self.resultText)
+                    let split = OcrTranslateSplit.parse(rawStream)
                     self.sourceText = split.source.isEmpty ? self.sourceText : split.source
                     self.resultText = split.translation.isEmpty ? split.raw : split.translation
                 }

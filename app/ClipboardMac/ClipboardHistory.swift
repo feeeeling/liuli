@@ -54,6 +54,7 @@ private enum ClipboardImages {
 public final class ClipboardHistory {
     public private(set) var enabled: Bool
     public private(set) var limit: Int
+    public private(set) var autoPaste: Bool
     public private(set) var available = false
     public private(set) var count = 0
     public private(set) var totalMatches = 0
@@ -65,6 +66,7 @@ public final class ClipboardHistory {
     public var query = "" { didSet { Task { await refresh(reset: true) } } }
     public var onToggle: (() -> Void)?
     public var onDismiss: ((Bool) -> Void)?
+    public var onPasteAfterRestore: (() -> Void)?
     public var onSizeChanged: (() -> Void)?
     @ObservationIgnored private let pasteboard: NSPasteboard
     @ObservationIgnored private let defaults: UserDefaults
@@ -73,6 +75,8 @@ public final class ClipboardHistory {
     @ObservationIgnored private let monitor: Bool
     @ObservationIgnored private var archive: ClipboardArchive?
     @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var sleepObserver: NSObjectProtocol?
+    @ObservationIgnored private var wakeObserver: NSObjectProtocol?
     @ObservationIgnored private var lastChange: Int
     @ObservationIgnored private var starting = false
     @ObservationIgnored private var suspended = 0
@@ -86,9 +90,18 @@ public final class ClipboardHistory {
         self.directory = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Liuli/clipboard-history", isDirectory: true)
         self.enabled = defaults.object(forKey: "liuli.clipboard.enabled") as? Bool ?? true
+        self.autoPaste = defaults.object(forKey: "liuli.clipboard.autoPaste") as? Bool ?? true
         let stored = defaults.integer(forKey: "liuli.clipboard.limit")
         self.limit = [100, 500, 1000].contains(stored) ? stored : 500
         self.lastChange = pasteboard.changeCount
+    }
+    private func scheduleTimer() {
+        timer?.invalidate()
+        guard monitor else { return }
+        let t = Timer(timeInterval: 0.45, repeats: true) { [weak self] _ in Task { @MainActor in self?.checkForChanges() } }
+        t.tolerance = 0.2
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
     }
     public func start() async {
         guard !starting, archive == nil else { return }
@@ -100,13 +113,24 @@ public final class ClipboardHistory {
             try await store.load(); archive = store; available = true; error = ""
             lastChange = pasteboard.changeCount
             if monitor {
-                let timer = Timer(timeInterval: 0.4, repeats: true) { [weak self] _ in Task { @MainActor in self?.checkForChanges() } }
-                timer.tolerance = 0.1; RunLoop.main.add(timer, forMode: .common); self.timer = timer
+                scheduleTimer()
+                let nc = NSWorkspace.shared.notificationCenter
+                sleepObserver = nc.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
+                    Task { @MainActor in self?.timer?.invalidate(); self?.timer = nil }
+                }
+                wakeObserver = nc.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                    Task { @MainActor in self?.checkForChanges(); self?.scheduleTimer() }
+                }
             }
             await refresh()
         } catch { self.error = "剪贴板历史暂不可用，请检查钥匙串访问权限后重新开启记录。" }
     }
-    public func stop() { timer?.invalidate(); timer = nil }
+    public func stop() {
+        timer?.invalidate(); timer = nil
+        let nc = NSWorkspace.shared.notificationCenter
+        if let sleepObserver { nc.removeObserver(sleepObserver); self.sleepObserver = nil }
+        if let wakeObserver { nc.removeObserver(wakeObserver); self.wakeObserver = nil }
+    }
     public func flush() async { await pendingCapture?.value }
     public func beginInternalCopy() { suspended += 1 }
     public func endInternalCopy() { lastChange = pasteboard.changeCount; suspended = max(0, suspended - 1) }
@@ -122,6 +146,10 @@ public final class ClipboardHistory {
         enabled = value; generation += 1; lastChange = pasteboard.changeCount
         defaults.set(value, forKey: "liuli.clipboard.enabled")
         if value && archive == nil { Task { await start() } }
+    }
+    public func setAutoPaste(_ value: Bool) {
+        autoPaste = value
+        defaults.set(value, forKey: "liuli.clipboard.autoPaste")
     }
     public func setLimit(_ value: Int) {
         guard [100, 500, 1000].contains(value) else { return }
@@ -176,7 +204,7 @@ public final class ClipboardHistory {
         let current = records.firstIndex(where: { $0.id == selectedID }) ?? 0
         if !records.isEmpty { selectedID = records[max(0, min(records.count - 1, current + delta))].id }
     }
-    public func copySelected(index: Int? = nil) async {
+    public func copySelected(index: Int? = nil, paste: Bool? = nil) async {
         guard !usingRecord, let archive else { return }
         usingRecord = true; defer { usingRecord = false }
         // A background refresh may overtake this search. Apply the query's own
@@ -197,7 +225,10 @@ public final class ClipboardHistory {
             beginInternalCopy(); defer { endInternalCopy() }
             pasteboard.clearContents()
             guard pasteboard.writeObjects([item]) else { error = "剪贴板暂时被占用，请重试。"; return }
-            error = ""; dismiss(); await refresh()
+            let shouldPaste = paste ?? autoPaste
+            error = ""; dismiss()
+            if shouldPaste { onPasteAfterRestore?() }
+            await refresh()
         } catch { self.error = "这条记录无法读取，可能已被删除。" }
     }
     public func removeSelected() async {

@@ -8,13 +8,26 @@ import {
   type AgentSession,
   type AgentSessionEvent,
 } from "@earendil-works/pi-coding-agent";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
 import { LiveModelCatalog } from "./model-catalog.ts";
-import { buildContinuePrompt, buildUserPrompt, SYSTEM_PROMPT } from "./prompts.ts";
-import { createWikiTools } from "./wiki.ts";
+import {
+  buildContinuePrompt,
+  buildUserPrompt,
+  buildWikiCapturePrompt,
+  SYSTEM_PROMPT,
+} from "./prompts.ts";
+import { VocabStreamFilter } from "./stream-filter.ts";
+import {
+  applyWikiCapture,
+  createWikiTools,
+  loadVaultContextForCapture,
+  normalizeWikiRoots,
+  preRetrieveWikiContext,
+  resolveWritableVault,
+} from "./wiki.ts";
 import type {
   AuthKind,
   HealthResponse,
@@ -22,10 +35,16 @@ import type {
   ModelsResponse,
   ProviderInfo,
   TaskRequest,
+  VocabEntry,
+  WikiCaptureRequest,
+  WikiCaptureResult,
+  WikiRef,
 } from "./types.ts";
 
 export interface RunHandlers {
   onDelta: (text: string) => void;
+  onVocab?: (items: VocabEntry[]) => void;
+  onWikiRefs?: (refs: WikiRef[]) => void;
 }
 
 export interface LoginHandlers {
@@ -45,7 +64,14 @@ type AuthEvent = {
 };
 type AuthPrompt = Parameters<Parameters<ModelRuntime["login"]>[2]["prompt"]>[0];
 
+interface CachedTaskResult {
+  text: string;
+  vocab: VocabEntry[];
+  wikiRefs: WikiRef[];
+}
+
 const HOME_DIR = path.join(os.homedir(), ".liuli");
+const MAX_LRU_ENTRIES = 64;
 
 function ensureHome(): string {
   fs.mkdirSync(HOME_DIR, { recursive: true });
@@ -109,6 +135,30 @@ function pickModel(
   return search[0];
 }
 
+function parseJsonObjectLoose(raw: string): Record<string, unknown> {
+  const cleaned = raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```\s*$/, "")
+    .trim();
+  try {
+    const direct = JSON.parse(cleaned);
+    if (direct && typeof direct === "object" && !Array.isArray(direct)) {
+      return direct as Record<string, unknown>;
+    }
+  } catch {
+    const start = cleaned.indexOf("{");
+    const end = cleaned.lastIndexOf("}");
+    if (start >= 0 && end > start) {
+      const sub = JSON.parse(cleaned.slice(start, end + 1));
+      if (sub && typeof sub === "object" && !Array.isArray(sub)) {
+        return sub as Record<string, unknown>;
+      }
+    }
+  }
+  throw new Error("模型未返回有效的 Wiki JSON 结构");
+}
+
 export class LiuliAgent {
   private runtime: ModelRuntime | undefined;
   private catalog: LiveModelCatalog | undefined;
@@ -123,8 +173,39 @@ export class LiuliAgent {
     { resolve: (value: string) => void; reject: (error: Error) => void }
   >();
   private loginAbort: AbortController | undefined;
-  private wikiRoot = "";
-  private readonly wikiTools = createWikiTools(() => this.wikiRoot);
+  private wikiRoots: string[] = [];
+  private citedWikiRefs = new Map<string, WikiRef>();
+  private readonly lruCache = new Map<string, CachedTaskResult>();
+  private readonly wikiTools = createWikiTools(
+    () => this.wikiRoots,
+    (ref) => this.recordWikiRef(ref),
+  );
+
+  private recordWikiRef(ref: WikiRef): void {
+    const key = ref.fullPath || `${ref.vault}:${ref.path}`;
+    if (!this.citedWikiRefs.has(key)) {
+      this.citedWikiRefs.set(key, ref);
+    }
+  }
+
+  private getCached(key: string): CachedTaskResult | undefined {
+    const hit = this.lruCache.get(key);
+    if (!hit) return undefined;
+    this.lruCache.delete(key);
+    this.lruCache.set(key, hit);
+    return hit;
+  }
+
+  private putCached(key: string, value: CachedTaskResult): void {
+    if (!value.text.trim()) return;
+    if (this.lruCache.has(key)) this.lruCache.delete(key);
+    this.lruCache.set(key, value);
+    while (this.lruCache.size > MAX_LRU_ENTRIES) {
+      const oldest = this.lruCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.lruCache.delete(oldest);
+    }
+  }
 
   async start(): Promise<HealthResponse> {
     ensureHome();
@@ -383,6 +464,117 @@ export class LiuliAgent {
     return gate;
   }
 
+  async captureToWiki(
+    req: WikiCaptureRequest,
+    signal?: AbortSignal,
+  ): Promise<WikiCaptureResult> {
+    if (signal?.aborted) throw new Error("已取消");
+    const gate = this.running.then(() => this.captureToWikiExclusive(req, signal));
+    this.running = gate.then(
+      () => undefined,
+      () => undefined,
+    );
+    return gate;
+  }
+
+  private async captureToWikiExclusive(
+    req: WikiCaptureRequest,
+    signal?: AbortSignal,
+  ): Promise<WikiCaptureResult> {
+    if (signal?.aborted) throw new Error("已取消");
+    const vaultRoot = resolveWritableVault(
+      req.defaultWikiRoot,
+      req.wikiRoot,
+      req.wikiRoots,
+    );
+    if (!vaultRoot) {
+      throw new Error("请先在设置中配置默认 llm-wiki 目录");
+    }
+
+    if (!this.session || !this.model) {
+      const started = await this.start();
+      if (!started.ok) throw new Error(started.error ?? "daemon 启动失败");
+    }
+    const session = this.session;
+    if (!session) throw new Error("session 不可用");
+    if (session.isStreaming) await session.abort();
+
+    // Do not clobber active panel conversation ownership; use a fresh scratch turn.
+    this.conversationId = undefined;
+    session.agent.state.messages = [];
+    session.sessionManager.newSession();
+    session.setActiveToolsByName([]);
+
+    const vaultCtx = loadVaultContextForCapture(
+      vaultRoot,
+      req.term || req.content.slice(0, 120),
+    );
+    const prompt = buildWikiCapturePrompt({
+      term: req.term,
+      content: req.content,
+      context: req.context,
+      reading: req.reading,
+      targetLang: req.targetLang,
+      vault: vaultCtx,
+    });
+
+    let raw = "";
+    const unsub = session.subscribe((event: AgentSessionEvent) => {
+      if (
+        event.type === "message_update" &&
+        event.assistantMessageEvent.type === "text_delta"
+      ) {
+        raw += event.assistantMessageEvent.delta;
+      }
+    });
+
+    let aborted = false;
+    const abortCapture = () => {
+      if (aborted) return;
+      aborted = true;
+      void session.abort();
+    };
+    this.abortCurrent = abortCapture;
+    signal?.addEventListener("abort", abortCapture, { once: true });
+
+    try {
+      await session.prompt(prompt, { expandPromptTemplates: false });
+      const error = session.agent.state.errorMessage;
+      if (error) throw new Error(error);
+      if (aborted) throw new Error("已取消");
+
+      const parsed = parseJsonObjectLoose(raw);
+      const relativePath =
+        typeof parsed.relativePath === "string" ? parsed.relativePath : "";
+      const title = typeof parsed.title === "string" ? parsed.title : "";
+      const summary = typeof parsed.summary === "string" ? parsed.summary : "";
+      const markdown =
+        typeof parsed.markdown === "string" ? parsed.markdown : "";
+      const logEntry =
+        typeof parsed.logEntry === "string" ? parsed.logEntry : undefined;
+
+      if (!relativePath.trim() || !markdown.trim()) {
+        throw new Error("生成的 Wiki 词条缺少路径或正文");
+      }
+
+      return applyWikiCapture(vaultRoot, {
+        relativePath,
+        title: title || req.term || "未命名词条",
+        summary: summary || title || req.content.slice(0, 50),
+        markdown,
+        logEntry,
+      });
+    } finally {
+      signal?.removeEventListener("abort", abortCapture);
+      unsub();
+      if (this.abortCurrent === abortCapture) {
+        this.abortCurrent = undefined;
+      }
+      session.agent.state.messages = [];
+      session.sessionManager.newSession();
+    }
+  }
+
   private async runExclusive(
     task: TaskRequest,
     handlers: RunHandlers,
@@ -402,11 +594,13 @@ export class LiuliAgent {
       await session.abort();
     }
 
+    const action = task.action ?? "task";
+    const isContinueAction = action === "explain" || action === "followup";
     const continuing =
       task.keepSession === true &&
       Boolean(task.conversationId?.trim()) &&
       task.conversationId === this.conversationId &&
-      (task.action === "explain" || task.action === "followup");
+      isContinueAction;
     // Commit ownership only after the model has completed this turn.
     this.conversationId = undefined;
     if (!continuing) {
@@ -414,11 +608,13 @@ export class LiuliAgent {
       session.sessionManager.newSession();
     }
 
-    this.wikiRoot = task.wikiRoot?.trim() ?? "";
-    const useWiki =
-      Boolean(this.wikiRoot) &&
-      (task.action === "explain" || task.action === "followup");
-    session.setActiveToolsByName(useWiki ? ["wiki_search", "wiki_read"] : []);
+    this.wikiRoots = normalizeWikiRoots(task.wikiRoot, task.wikiRoots);
+    this.citedWikiRefs.clear();
+
+    const useWikiTools = this.wikiRoots.length > 0 && isContinueAction;
+    session.setActiveToolsByName(
+      useWikiTools ? ["wiki_index", "wiki_search", "wiki_read"] : [],
+    );
 
     const hasHistory = session.agent.state.messages.length > 0;
     const hasImage = Boolean(task.imageBase64) && !hasHistory;
@@ -429,7 +625,7 @@ export class LiuliAgent {
     }
 
     if (
-      (task.action === "explain" || task.action === "followup") &&
+      isContinueAction &&
       !hasHistory &&
       !task.context?.trim() &&
       !task.text?.trim() &&
@@ -438,34 +634,102 @@ export class LiuliAgent {
       throw new Error("没有可继续的对话");
     }
 
-    const prompt =
-      task.action === "explain" || task.action === "followup"
-        ? buildContinuePrompt({
-            action: task.action,
-            text: task.text,
-            context: task.context,
-            reading: task.reading,
-            wikiAvailable: useWiki,
-            seedContext: !hasHistory,
-            targetLang: task.targetLang,
-          })
-        : buildUserPrompt({
+    // Fast (<3ms) in-memory wiki pre-retrieval for first-pass translation
+    let preWikiBlock = "";
+    if (
+      !isContinueAction &&
+      this.wikiRoots.length > 0 &&
+      (task.mode === "translate" || task.mode === "ocr-translate")
+    ) {
+      const pre = preRetrieveWikiContext(
+        this.wikiRoots,
+        task.text,
+        task.reading,
+        3,
+      );
+      preWikiBlock = pre.promptBlock;
+      for (const ref of pre.refs) this.recordWikiRef(ref);
+    }
+
+    // Check fast in-memory LRU cache for repeatable text tasks
+    const activeModel = (session as { model?: RuntimeModel }).model ?? this.model;
+    const canUseCache =
+      !isContinueAction &&
+      !hasImage &&
+      !task.noCache &&
+      Boolean(task.text?.trim()) &&
+      Boolean(activeModel);
+    let cacheKey: string | undefined;
+    if (canUseCache && activeModel) {
+      cacheKey = createHash("sha256")
+        .update(
+          JSON.stringify({
+            model: modelKey(activeModel),
             mode: task.mode,
-            text: task.text,
-            hasImage,
-            targetLang: task.targetLang,
-            sourceLang: task.sourceLang,
-          });
+            targetLang: task.targetLang || "zh",
+            sourceLang: task.sourceLang || "",
+            includeVocab: Boolean(task.includeVocab),
+            reading: task.reading?.trim() || "",
+            wiki: preWikiBlock,
+            text: task.text?.trim() || "",
+          }),
+        )
+        .digest("hex");
+      const hit = this.getCached(cacheKey);
+      if (hit) {
+        handlers.onDelta(hit.text);
+        if (hit.vocab.length > 0) handlers.onVocab?.(hit.vocab);
+        if (hit.wikiRefs.length > 0) handlers.onWikiRefs?.(hit.wikiRefs);
+        return hit.text;
+      }
+    }
+
+    const useVocabFilter =
+      !isContinueAction &&
+      Boolean(task.includeVocab) &&
+      (task.mode === "translate" || task.mode === "ocr-translate");
+
+    const prompt = isContinueAction
+      ? buildContinuePrompt({
+          action,
+          text: task.text,
+          context: task.context,
+          reading: task.reading,
+          wikiAvailable: useWikiTools,
+          seedContext: !hasHistory,
+          targetLang: task.targetLang,
+        })
+      : buildUserPrompt({
+          mode: task.mode,
+          text: task.text,
+          hasImage,
+          targetLang: task.targetLang,
+          sourceLang: task.sourceLang,
+          reading: task.reading,
+          wikiContext: preWikiBlock || undefined,
+          includeVocab: useVocabFilter,
+        });
 
     let full = "";
+    const filter = useVocabFilter
+      ? new VocabStreamFilter((chunk) => {
+          full += chunk;
+          handlers.onDelta(chunk);
+        })
+      : undefined;
+
     const unsub = session.subscribe((event: AgentSessionEvent) => {
       if (
         event.type === "message_update" &&
         event.assistantMessageEvent.type === "text_delta"
       ) {
         const delta = event.assistantMessageEvent.delta;
-        full += delta;
-        handlers.onDelta(delta);
+        if (filter) {
+          filter.push(delta);
+        } else {
+          full += delta;
+          handlers.onDelta(delta);
+        }
       }
     });
 
@@ -498,6 +762,21 @@ export class LiuliAgent {
       const error = session.agent.state.errorMessage;
       if (error) throw new Error(error);
       if (aborted) throw new Error("已取消");
+
+      let vocab: VocabEntry[] = [];
+      if (filter) {
+        const finished = filter.finish();
+        full = finished.text;
+        vocab = finished.vocab;
+      }
+
+      const wikiRefs = [...this.citedWikiRefs.values()];
+      if (vocab.length > 0) handlers.onVocab?.(vocab);
+      if (wikiRefs.length > 0) handlers.onWikiRefs?.(wikiRefs);
+
+      if (cacheKey) {
+        this.putCached(cacheKey, { text: full, vocab, wikiRefs });
+      }
       this.conversationId = task.conversationId;
       return full;
     } finally {
@@ -544,7 +823,7 @@ export class LiuliAgent {
       resourceLoader: loader,
       noTools: "builtin",
       customTools: this.wikiTools,
-      tools: ["wiki_search", "wiki_read"],
+      tools: ["wiki_index", "wiki_search", "wiki_read"],
       sessionManager: SessionManager.inMemory(cwd),
       settingsManager: SettingsManager.inMemory({
         compaction: { enabled: false },

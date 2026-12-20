@@ -1,7 +1,13 @@
 import fs from "node:fs";
 import http from "node:http";
 import type { LiuliAgent } from "./agent.ts";
-import { isAuthKind, parseTask } from "./types.ts";
+import {
+  isAuthKind,
+  parseTask,
+  parseWikiCapture,
+  type VocabEntry,
+  type WikiRef,
+} from "./types.ts";
 
 const DEFAULT_PORT = 17891;
 const HOST = "127.0.0.1";
@@ -139,6 +145,32 @@ export function startServer(agent: LiuliAgent): http.Server {
         sendJson(res, 200, { ok: true });
         return;
       }
+      if (req.method === "POST" && url === "/v1/wiki/capture") {
+        let captureReq;
+        try {
+          captureReq = parseWikiCapture(await readBody(req));
+        } catch (error) {
+          const status = error instanceof HttpError ? error.status : 400;
+          sendJson(res, status, {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return;
+        }
+        const captureAbort = new AbortController();
+        const closeCapture = () => captureAbort.abort();
+        res.on("close", closeCapture);
+        try {
+          const result = await agent.captureToWiki(captureReq, captureAbort.signal);
+          sendJson(res, 200, result);
+        } catch (error) {
+          sendJson(res, 400, {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        } finally {
+          res.off("close", closeCapture);
+        }
+        return;
+      }
       if (req.method === "POST" && url === "/v1/auth/login") {
         const body = parseJsonObject(await readBody(req));
         const providerId =
@@ -238,15 +270,30 @@ export function startServer(agent: LiuliAgent): http.Server {
         // so closing a client actually cancels its outstanding generation.
         res.on("close", close);
 
+        let latestVocab: VocabEntry[] | undefined;
+        let latestWikiRefs: WikiRef[] | undefined;
         try {
           const text = await agent.run(
             task,
             {
               onDelta: (delta) => sseWrite(res, "delta", { text: delta }),
+              onVocab: (items) => {
+                latestVocab = items;
+                sseWrite(res, "vocab", { items });
+              },
+              onWikiRefs: (refs) => {
+                latestWikiRefs = refs;
+                sseWrite(res, "wiki_refs", { refs });
+              },
             },
             taskAbort.signal,
           );
-          sseWrite(res, "done", { text, mode: task.mode });
+          sseWrite(res, "done", {
+            text,
+            mode: task.mode,
+            ...(latestVocab ? { vocab: latestVocab } : {}),
+            ...(latestWikiRefs ? { wikiRefs: latestWikiRefs } : {}),
+          });
         } catch (error) {
           sseWrite(res, "error", {
             message: error instanceof Error ? error.message : String(error),

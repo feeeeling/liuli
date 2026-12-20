@@ -7,6 +7,7 @@ let providers = [],
 let activity = { taskRunning: false, loginRunning: false };
 let preferencesKey;
 let preferences;
+let latestUpdaterStatus = null;
 
 function message(id, text) {
   $(id).textContent = text || "";
@@ -23,6 +24,7 @@ function fail(error, account = false) {
 }
 function setSection(name) {
   const clipboard = name === "clipboard";
+  const about = name === "about";
   if (!["general", "models", "accounts", "shortcuts"].includes(name))
     name = "general";
   for (const section of document.querySelectorAll("[data-page]"))
@@ -33,7 +35,85 @@ function setSection(name) {
     else button.removeAttribute("aria-current");
   }
   if (clipboard) requestAnimationFrame(() => $("clipboard-settings").scrollIntoView({ block: "start" }));
+  if (about) requestAnimationFrame(() => $("about-settings").scrollIntoView({ block: "start" }));
 }
+
+function vaultFolderName(fullPath) {
+  const cleaned = String(fullPath || "").replace(/[\\/]+$/, "");
+  const parts = cleaned.split(/[\\/]/);
+  return parts[parts.length - 1] || fullPath;
+}
+
+function renderWikiVaults(prefs) {
+  const list = $("wiki-vault-list");
+  list.replaceChildren();
+  const roots =
+    Array.isArray(prefs.wikiRoots) && prefs.wikiRoots.length > 0
+      ? prefs.wikiRoots
+      : prefs.wikiRoot
+        ? [prefs.wikiRoot]
+        : [];
+  const def =
+    prefs.defaultWikiRoot && roots.includes(prefs.defaultWikiRoot)
+      ? prefs.defaultWikiRoot
+      : roots[0] || "";
+
+  if (roots.length === 0) {
+    list.hidden = true;
+    return;
+  }
+  list.hidden = false;
+  for (const root of roots) {
+    const isDefault = root === def;
+    const row = document.createElement("div");
+    row.className = "wiki-vault-row";
+
+    const meta = document.createElement("div");
+    meta.className = "wiki-vault-meta";
+    const titleRow = document.createElement("div");
+    titleRow.className = "wiki-vault-title";
+    const nameSpan = document.createElement("span");
+    nameSpan.textContent = vaultFolderName(root);
+    titleRow.append(nameSpan);
+    if (isDefault) {
+      const badge = document.createElement("span");
+      badge.className = "wiki-vault-badge";
+      badge.textContent = "默认写入库";
+      titleRow.append(badge);
+    }
+    const pathSpan = document.createElement("div");
+    pathSpan.className = "wiki-vault-path";
+    pathSpan.textContent = root;
+    pathSpan.title = root;
+    meta.append(titleRow, pathSpan);
+
+    const btns = document.createElement("div");
+    btns.className = "wiki-vault-buttons";
+    if (!isDefault) {
+      const setDef = document.createElement("button");
+      setDef.type = "button";
+      setDef.textContent = "设为默认";
+      setDef.addEventListener("click", () => {
+        void save({ wikiRoots: roots, defaultWikiRoot: root });
+      });
+      btns.append(setDef);
+    }
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "text-button";
+    removeBtn.textContent = "移除";
+    removeBtn.addEventListener("click", () => {
+      const nextRoots = roots.filter((item) => item !== root);
+      const nextDef = isDefault ? nextRoots[0] || "" : def;
+      void save({ wikiRoots: nextRoots, defaultWikiRoot: nextDef });
+    });
+    btns.append(removeBtn);
+
+    row.append(meta, btns);
+    list.append(row);
+  }
+}
+
 function updateControls() {
   const blocked =
     activity.taskRunning || activity.loginRunning || configuringModel;
@@ -47,16 +127,22 @@ function updateControls() {
     blocked ||
     !providers.find((item) => item.id === $("provider").value)?.configured;
 }
+
 function applyState(value, force = false) {
   activity = value;
   preferences = value.preferences;
   const key = JSON.stringify(preferences);
   if (force || key !== preferencesKey) {
     $("theme").value = preferences.theme;
+    $("panel-font-scale").value = preferences.panelFontScale || "standard";
     $("default-target").value = preferences.targetLang;
+    $("enable-dictionary").checked = preferences.enableDictionaryHighlight !== false;
+    $("enable-context").checked = preferences.enableContextAwareness !== false;
     $("hide-on-blur").checked = preferences.hideOnBlur;
-    $("wiki-root").value = preferences.wikiRoot;
+    $("wiki-root").value = preferences.defaultWikiRoot || preferences.wikiRoot || "";
+    renderWikiVaults(preferences);
     $("clipboard-enabled").checked = preferences.clipboardEnabled;
+    $("clipboard-auto-paste").checked = preferences.clipboardAutoPaste !== false;
     $("clipboard-limit").value = preferences.clipboardLimit;
     for (const name of shortcutNames) $("shortcut-" + name).value = preferences.shortcuts[name];
     $("enhance-silent").checked = preferences.enhanceSilentOCR;
@@ -64,6 +150,7 @@ function applyState(value, force = false) {
   }
   updateControls();
 }
+
 async function save(patch) {
   message("error", "");
   try {
@@ -75,6 +162,7 @@ async function save(patch) {
     if (preferences) applyState({ ...activity, preferences }, true);
   }
 }
+
 async function refreshModels() {
   $("refresh").disabled = true;
   try {
@@ -101,6 +189,7 @@ async function refreshModels() {
     updateControls();
   }
 }
+
 function updateProvider() {
   $("api-key").value = "";
   const provider = providers.find((item) => item.id === $("provider").value);
@@ -120,6 +209,7 @@ function updateProvider() {
   $("key-field").hidden = $("auth-type").value !== "api_key";
   updateControls();
 }
+
 async function loadProviders() {
   const previous = $("provider").value;
   providers = (await api.providers()).providers.filter(
@@ -142,6 +232,7 @@ async function loadProviders() {
     $("provider").value = previous;
   updateProvider();
 }
+
 api.onLogin(({ event, data }) => {
   if (event === "prompt") {
     pendingPrompt = data;
@@ -180,6 +271,7 @@ api.onLogin(({ event, data }) => {
       .join("\n");
   if (event === "error") message("settings-error", data.message);
 });
+
 $("settings-nav").addEventListener("click", (event) => {
   const button = event.target.closest("[data-section]");
   if (button) setSection(button.dataset.section);
@@ -189,6 +281,15 @@ $("preview-panel").addEventListener("click", () => api.showPanel().catch(fail));
 $("quit").addEventListener("click", () => api.quit());
 $("default-target").addEventListener("change", () =>
   save({ targetLang: $("default-target").value }),
+);
+$("panel-font-scale").addEventListener("change", () =>
+  save({ panelFontScale: $("panel-font-scale").value }),
+);
+$("enable-dictionary").addEventListener("change", () =>
+  save({ enableDictionaryHighlight: $("enable-dictionary").checked }),
+);
+$("enable-context").addEventListener("change", () =>
+  save({ enableContextAwareness: $("enable-context").checked }),
 );
 $("hide-on-blur").addEventListener("change", () =>
   save({ hideOnBlur: $("hide-on-blur").checked }),
@@ -205,7 +306,25 @@ $("choose-wiki").addEventListener("click", async () => {
     fail(error);
   }
 });
-for (const id of shortcutNames.map(name => "shortcut-" + name))
+$("add-wiki").addEventListener("click", async () => {
+  try {
+    const root = await api.chooseWiki();
+    if (!root) return;
+    const current =
+      Array.isArray(preferences?.wikiRoots) && preferences.wikiRoots.length > 0
+        ? preferences.wikiRoots
+        : preferences?.wikiRoot
+          ? [preferences.wikiRoot]
+          : [];
+    const nextRoots = current.includes(root) ? current : [...current, root];
+    const nextDefault = preferences?.defaultWikiRoot || nextRoots[0] || root;
+    await save({ wikiRoots: nextRoots, defaultWikiRoot: nextDefault });
+  } catch (error) {
+    fail(error);
+  }
+});
+
+for (const id of shortcutNames.map((name) => "shortcut-" + name))
   $(id).addEventListener("keydown", (event) => {
     event.preventDefault();
     event.stopPropagation();
@@ -230,11 +349,21 @@ for (const id of shortcutNames.map(name => "shortcut-" + name))
   });
 $("save-shortcuts").addEventListener("click", () =>
   save({
-    shortcuts: Object.fromEntries(shortcutNames.map(name => [name, $("shortcut-" + name).value])),
+    shortcuts: Object.fromEntries(shortcutNames.map((name) => [name, $("shortcut-" + name).value])),
   }),
 );
 $("reset-shortcuts").addEventListener("click", () =>
-  save({ shortcuts: { input: "Alt+A", clipboard: "Alt+D", screenshot: "Alt+S", ocr: "Alt+Shift+S", latex: "Alt+L", silent: "Alt+C", clipboardHistory: "Alt+V" } }),
+  save({
+    shortcuts: {
+      input: "Alt+A",
+      clipboard: "Alt+D",
+      screenshot: "Alt+S",
+      ocr: "Alt+Shift+S",
+      latex: "Alt+L",
+      silent: "Alt+C",
+      clipboardHistory: "Alt+V",
+    },
+  }),
 );
 $("refresh").addEventListener("click", refreshModels);
 $("model").addEventListener("change", async () => {
@@ -332,6 +461,35 @@ api.onCommand((command) => {
     $("login-links").replaceChildren();
   }
 });
+
+function renderUpdater(status) {
+  if (!status) return;
+  latestUpdaterStatus = status;
+  $("update-state").textContent = status.message || `当前版本 v${status.currentVersion || "0.5.0"}`;
+  const working = ["checking", "downloading", "verifying", "ready-to-restart"].includes(status.phase);
+  const canInstall = status.phase === "available" || (status.phase === "error" && Boolean(status.hasUpdate));
+  $("check-update").disabled = working;
+  $("install-update").hidden = !canInstall;
+  $("install-update").disabled = working;
+  $("update-notes").textContent = status.notes || "";
+  $("update-notes").hidden = !status.notes || !canInstall;
+  $("update-link-row").hidden = !status.releaseUrl || !["available", "error"].includes(status.phase);
+}
+
+api.onUpdater(renderUpdater);
+api.updaterStatus().then(renderUpdater).catch(() => {});
+$("check-update").addEventListener("click", () => {
+  api.checkForUpdates().then(renderUpdater).catch(fail);
+});
+$("install-update").addEventListener("click", () => {
+  api.installUpdate().then(renderUpdater).catch(fail);
+});
+$("open-release").addEventListener("click", () => {
+  if (latestUpdaterStatus?.releaseUrl) {
+    api.openExternal(latestUpdaterStatus.releaseUrl).catch(fail);
+  }
+});
+
 void (async () => {
   applyState(await api.state());
   await Promise.all([refreshModels(), loadProviders()]);
@@ -343,7 +501,7 @@ function renderHistory(entries) {
   for (const entry of entries) {
     const button = document.createElement("button");
     button.className = "history-entry";
-    button.textContent = `${new Date(entry.timestamp).toLocaleString()} · ${{translate:"翻译", "ocr-translate":"图译", ocr:"OCR", latex:"LaTeX"}[entry.mode] || "翻译"}\n${entry.result.slice(0,100)}`;
+    button.textContent = `${new Date(entry.timestamp).toLocaleString()} · ${{ translate: "翻译", "ocr-translate": "图译", ocr: "OCR", latex: "LaTeX" }[entry.mode] || "翻译"}\n${entry.result.slice(0, 100)}`;
     button.addEventListener("click", () => api.restoreHistory(entry.id).catch(fail));
     $("history-list").append(button);
   }
@@ -359,6 +517,7 @@ function renderClipboardStatus(status) {
 api.onClipboardChanged(renderClipboardStatus);
 api.clipboardStatus().then(renderClipboardStatus).catch(fail);
 $("clipboard-enabled").addEventListener("change", () => save({ clipboardEnabled: $("clipboard-enabled").checked }));
+$("clipboard-auto-paste").addEventListener("change", () => save({ clipboardAutoPaste: $("clipboard-auto-paste").checked }));
 $("clipboard-limit").addEventListener("change", () => save({ clipboardLimit: Number($("clipboard-limit").value) }));
 $("open-clipboard").addEventListener("click", () => api.clipboardShow().catch(fail));
 $("clear-clipboard").addEventListener("click", () => api.clipboardClear().catch(fail));

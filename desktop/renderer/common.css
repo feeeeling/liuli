@@ -3,17 +3,24 @@
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Microsoft YaHei UI", sans-serif;
   font-synthesis: none;
   font-size: 13px;
-  --text: #242427; --secondary: #747478; --tertiary: #99999e; --accent: #007aff;
+  --text: #242427; --secondary: #747478; --tertiary: #99999e; --accent: #007aff; --success: #248a3d;
   --line: #00000015; --control: #ffffffb8; --hover: #00000009; --subtle: #00000007;
-  --plate: #f5f5f7f2; --glass-tint: #f6f6f870; --edge: #ffffff99; --settings: #f3f3f5; --toolbar: #ececee;
+  --plate: #f5f5f7f2; --popover-bg: #f8f8fadb; --glass-tint: #f6f6f870; --edge: #ffffff99; --settings: #f3f3f5; --toolbar: #ececee;
+  --font-body: 13px; --font-result: 15px; --font-chat: 13px; --font-code: 12px; --font-clip-preview: 12px;
   color: var(--text); accent-color: var(--accent);
+}
+:root[data-font-scale="compact"] {
+  --font-body: 12px; --font-result: 13.5px; --font-chat: 12px; --font-code: 11px; --font-clip-preview: 11px;
+}
+:root[data-font-scale="comfortable"] {
+  --font-body: 14.5px; --font-result: 16.5px; --font-chat: 14.5px; --font-code: 13px; --font-clip-preview: 13.5px;
 }
 :root[data-appearance="light"] { color-scheme: light; }
 :root[data-appearance="dark"] {
     color-scheme: dark;
-    --text: #eeeeef; --secondary: #aaaab0; --tertiary: #85858d; --accent: #0a84ff;
+    --text: #eeeeef; --secondary: #aaaab0; --tertiary: #85858d; --accent: #0a84ff; --success: #32d74b;
     --line: #ffffff1c; --control: #ffffff0c; --hover: #ffffff10; --subtle: #ffffff0b;
-    --plate: #242426f5; --glass-tint: #19191d80; --edge: #ffffff33; --settings: #252527; --toolbar: #303033;
+    --plate: #242426f5; --popover-bg: #2a2a2ee3; --glass-tint: #19191d80; --edge: #ffffff33; --settings: #252527; --toolbar: #303033;
 }
 * { box-sizing: border-box; }
 body { margin: 0; }

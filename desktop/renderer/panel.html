@@ -13,6 +13,10 @@
 <body>
 <main id="panel" class="floating-card">
   <header class="panel-header" aria-label="窗口操作">
+    <div id="context-badge" class="context-badge" hidden>
+      <span id="context-badge-text"></span>
+      <button id="dismiss-context" type="button" class="context-dismiss" title="本次忽略阅读环境上下文" aria-label="忽略上下文">×</button>
+    </div>
     <button id="pin" class="icon-button" aria-label="置顶" aria-pressed="false" title="钉住面板"><svg viewBox="0 0 24 24"><path d="m8 3 8 0-1 6 3 4v2H6v-2l3-4-1-6Zm4 12v6"/></svg></button>
     <button id="hide-panel" class="icon-button" aria-label="收起卡片" title="关闭 · Esc"><svg viewBox="0 0 24 24"><path d="m7 7 10 10M17 7 7 17"/></svg></button>
   </header>
@@ -20,30 +24,38 @@
   <section class="source-section" aria-label="原文">
     <div class="section-heading">
       <label for="source">原文</label>
-      <button id="copy-source" class="inline-icon" title="拷贝原文" aria-label="拷贝原文"><svg viewBox="0 0 16 16"><rect x="5" y="5" width="8" height="9" rx="1.4"/><path d="M10 5V2H2v9h3"/></svg></button>
+      <button id="copy-source" class="inline-icon checkable" title="拷贝原文" aria-label="拷贝原文"><svg class="icon-main" viewBox="0 0 16 16"><rect x="5" y="5" width="8" height="9" rx="1.4"/><path d="M10 5V2H2v9h3"/></svg><svg class="icon-check" viewBox="0 0 16 16"><path d="m3 8.5 3.2 3.2L13 4.8"/></svg></button>
+      <button id="speak-source" class="inline-icon" title="朗读原文" aria-label="朗读原文" disabled><svg class="icon-speak" viewBox="0 0 16 16"><path d="M2.5 6.2h2.6L8.5 3v10L5.1 9.8H2.5z"/><path d="M11 5.5a3.6 3.6 0 0 1 0 5M12.8 3.8a6 6 0 0 1 0 8.4"/></svg><svg class="icon-stop" viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.2" fill="currentColor"/></svg></button>
+      <button id="edit-source" class="inline-icon" title="编辑原文" aria-label="编辑原文" hidden><svg viewBox="0 0 16 16"><path d="M11.5 2.5 13.5 4.5 5.5 12.5 2.5 13.5 3.5 10.5z"/></svg></button>
       <span id="source-count" class="visually-hidden"></span><span id="mode-label" class="mode-badge" hidden></span>
       <button id="translate" class="submit-button" disabled title="开始处理 · Ctrl+Enter" aria-label="翻译"><svg viewBox="0 0 24 24"><path d="M12 18V6m-5 5 5-5 5 5"/></svg></button>
     </div>
+    <div id="source-skeleton" class="skeleton-lines" aria-hidden="true" hidden><span class="skeleton-bar"></span></div>
     <textarea id="source" placeholder="输入或粘贴文字…" spellcheck="false" aria-label="原文" rows="1"></textarea>
+    <div id="source-rich" class="source-rich" hidden title="点击编辑原文"></div>
     <div id="image-area" hidden><img id="image-preview" alt="待处理图片"/><button id="remove-image" class="text-button">移除</button></div>
   </section>
   <p id="error" class="error" role="alert" hidden></p><p id="notice" class="notice" role="status" hidden></p>
   <section id="result-section" class="result-section" aria-label="结果" hidden>
     <div class="section-heading">
       <span id="result-label">译文</span>
-      <button id="copy" class="inline-icon" title="拷贝译文" aria-label="复制" disabled><svg viewBox="0 0 16 16"><rect x="5" y="5" width="8" height="9" rx="1.4"/><path d="M10 5V2H2v9h3"/></svg></button>
+      <button id="copy" class="inline-icon checkable" title="拷贝译文" aria-label="复制" disabled><svg class="icon-main" viewBox="0 0 16 16"><rect x="5" y="5" width="8" height="9" rx="1.4"/><path d="M10 5V2H2v9h3"/></svg><svg class="icon-check" viewBox="0 0 16 16"><path d="m3 8.5 3.2 3.2L13 4.8"/></svg></button>
+      <button id="speak-result" class="inline-icon" title="朗读译文" aria-label="朗读译文" disabled><svg class="icon-speak" viewBox="0 0 16 16"><path d="M2.5 6.2h2.6L8.5 3v10L5.1 9.8H2.5z"/><path d="M11 5.5a3.6 3.6 0 0 1 0 5M12.8 3.8a6 6 0 0 1 0 8.4"/></svg><svg class="icon-stop" viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.2" fill="currentColor"/></svg></button>
       <button id="retry" class="inline-icon" title="重试" aria-label="重试" disabled><svg viewBox="0 0 16 16"><path d="M12.5 5A5 5 0 1 0 13 10M12.5 1v4H8.5"/></svg></button>
+      <button id="capture-wiki" class="inline-icon checkable" title="一键记入默认 llm-wiki" aria-label="记入 Wiki" hidden disabled><svg class="icon-main" viewBox="0 0 16 16"><path d="M4 2.5h8a1 1 0 0 1 1 1v10l-5-3-5 3v-10a1 1 0 0 1 1-1Z"/></svg><svg class="icon-check" viewBox="0 0 16 16"><path d="m3 8.5 3.2 3.2L13 4.8"/></svg></button>
     </div>
     <div id="formula-preview" aria-label="公式预览" hidden></div><p id="formula-hint" class="hint" hidden></p>
+    <div id="result-skeleton" class="skeleton-lines" aria-hidden="true" hidden><span class="skeleton-bar"></span><span class="skeleton-bar short"></span></div>
     <div id="result" role="log" aria-live="polite"><div id="primary-result"></div><div id="conversation" hidden></div></div>
+    <div id="primary-wiki-refs" class="wiki-refs-bar" hidden></div>
     <div class="result-actions"><button id="explain" class="expand-button" title="展开解释与追问" aria-label="解释" disabled>›</button></div>
     <form id="followup-form" hidden><input id="followup" aria-label="追问" placeholder="继续追问" autocomplete="off"/><button id="ask" class="submit-button" aria-label="发送追问" title="发送"><svg viewBox="0 0 24 24"><path d="M12 18V6m-5 5 5-5 5 5"/></svg></button></form>
   </section>
   </div>
   <footer>
-
     <div class="footer-actions"><span id="status" role="status" class="visually-hidden">启动中</span><button id="stop" class="stop-button" hidden aria-label="停止生成" title="停止生成"><svg viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1"/></svg></button><select id="target" aria-label="目标语言"><option value="auto">自动</option><option value="zh">简体中文</option><option value="en">English</option><option value="ja">日本語</option><option value="ko">한국어</option><option value="fr">Français</option><option value="de">Deutsch</option><option value="zh-TW">繁體中文</option></select><select id="model-label" class="model-picker" aria-label="当前模型" title="切换模型" disabled><option value="">正在连接…</option></select></div>
   </footer>
+  <div id="vocab-popover" class="vocab-popover" role="dialog" aria-label="词典释义" hidden></div>
   <div class="resize-edge resize-n" data-resize="n" aria-hidden="true"></div><div class="resize-edge resize-s" data-resize="s" aria-hidden="true"></div><div class="resize-edge resize-e" data-resize="e" aria-hidden="true"></div><div class="resize-edge resize-w" data-resize="w" aria-hidden="true"></div>
   <div class="resize-corner resize-ne" data-resize="ne" aria-hidden="true"></div><div class="resize-corner resize-nw" data-resize="nw" aria-hidden="true"></div><div class="resize-corner resize-sw" data-resize="sw" aria-hidden="true"></div>
   <button id="resize-grip" class="resize-corner resize-se" data-resize="se" aria-label="调整卡片大小" title="拖动调整大小 · 方向键微调"><svg viewBox="0 0 16 16"><path d="m6 12 6-6m-1 6 1-1"/></svg></button>

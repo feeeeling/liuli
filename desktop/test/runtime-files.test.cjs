@@ -19,5 +19,10 @@ test("packaging drops build tools and only foreign native package variants", () 
     ["@earendil-works", "pi-coding-agent", "node_modules", "@esbuild", "darwin-arm64"],
     ["@mariozechner", "clipboard-linux-x64-gnu", "index.node"],
     ["@mariozechner", "clipboard-win32-arm64-msvc", "index.node"],
+    ["fsevents", "fsevents.node"],
+    ["openai", "src", "index.ts"],
+    ["openai", "index.d.ts"],
+    ["@earendil-works", "pi-coding-agent", "examples", "doom.wasm"],
+    ["@earendil-works", "pi-tui", "native", "darwin", "prebuilds", "darwin-arm64", "darwin-platform.node"],
   ]) assert.equal(includeRuntimeFile(path.join(...parts), "x64"), false);
 });

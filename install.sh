@@ -43,8 +43,107 @@ ensure_pi() {
   echo "警告：pi CLI 未装上。琉璃仍可运行，请在 App 设置 → 账号里登录。"
 }
 
+ensure_signing_identity() {
+  local name="Liuli Developer" dir="${HOME}/.liuli/signing"
+  local key crt p12 cnf pw_file kc kc_pass need_cert=0 openssl_bin="${OPENSSL_BIN:-/usr/bin/openssl}"
+  if [[ "${CI:-}" == "true" ]]; then
+    echo "-"
+    return 0
+  fi
+  if security find-identity -v -p codesigning 2>/dev/null | grep -F "$name" >/dev/null; then
+    echo "$name"
+    return 0
+  fi
+  mkdir -p "$dir" || { echo "-"; return 0; }
+  chmod 700 "$dir" 2>/dev/null || true
+  key="$dir/liuli.key"
+  crt="$dir/liuli.crt"
+  p12="$dir/liuli.p12"
+  cnf="$dir/codesign.cnf"
+  pw_file="$dir/keychain.pw"
+  kc="$dir/liuli-signing.keychain-db"
+
+  if [[ ! -s "$pw_file" ]]; then
+    "$openssl_bin" rand -hex 24 > "$pw_file" 2>/dev/null || { echo "-"; return 0; }
+  fi
+  chmod 600 "$pw_file" 2>/dev/null || true
+  kc_pass="$(tr -d '\r\n' < "$pw_file")"
+
+  if [[ ! -s "$key" ]]; then
+    "$openssl_bin" genrsa -out "$key" 2048 >/dev/null 2>&1 || { echo "-"; return 0; }
+  fi
+  chmod 600 "$key" 2>/dev/null || true
+
+  if [[ ! -s "$crt" || ! -s "$p12" ]]; then
+    need_cert=1
+  elif ! "$openssl_bin" x509 -in "$crt" -noout -text 2>/dev/null | grep "Code Signing" >/dev/null; then
+    need_cert=1
+    rm -f "$kc" 2>/dev/null || true
+  fi
+
+  if [[ "$need_cert" == "1" ]]; then
+    cat > "$cnf" <<'EOF'
+[req]
+distinguished_name = dn
+x509_extensions = v3_codesign
+prompt = no
+[dn]
+CN = Liuli Developer
+O = Liuli
+[v3_codesign]
+basicConstraints = critical,CA:FALSE
+keyUsage = critical,digitalSignature
+extendedKeyUsage = critical,codeSigning
+EOF
+    if ! "$openssl_bin" req -new -x509 -key "$key" -sha256 -days 3650 -out "$crt" -config "$cnf" >/dev/null 2>&1 ||
+       ! "$openssl_bin" pkcs12 -export -out "$p12" -inkey "$key" -in "$crt" -passout pass:liuli -name "$name" >/dev/null 2>&1; then
+      rm -f "$cnf" 2>/dev/null || true
+      echo "-"
+      return 0
+    fi
+    rm -f "$cnf" 2>/dev/null || true
+  fi
+  chmod 600 "$key" "$p12" 2>/dev/null || true
+
+  if [[ ! -s "$kc" ]]; then
+    security create-keychain -p "$kc_pass" "$kc" >/dev/null 2>&1 || { echo "-"; return 0; }
+  fi
+  security set-keychain-settings "$kc" >/dev/null 2>&1 || true
+  security unlock-keychain -p "$kc_pass" "$kc" >/dev/null 2>&1 || { echo "-"; return 0; }
+
+  if ! security find-identity -p codesigning "$kc" 2>/dev/null | grep -F "$name" >/dev/null; then
+    security import "$p12" -k "$kc" -P liuli -T /usr/bin/codesign >/dev/null 2>&1 || true
+    security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kc_pass" "$kc" >/dev/null 2>&1 || true
+  fi
+
+  if security find-identity -p codesigning "$kc" 2>/dev/null | grep -F "$name" >/dev/null; then
+    echo "$name"
+  else
+    echo "-"
+  fi
+}
+
+verify_sha256_manifest() {
+  local zip_path="$1" asset_name="$2" sums_path="$3" expected actual
+  expected="$(awk -v target="$asset_name" '
+    /^[[:space:]]*#/ || NF < 2 { next }
+    {
+      file = $2
+      sub(/^\*/, "", file)
+      n = split(file, parts, "/")
+      if (parts[n] == target && length($1) == 64) {
+        print tolower($1)
+        exit
+      }
+    }
+  ' "$sums_path")"
+  [[ -n "$expected" ]] || return 1
+  actual="$(shasum -a 256 "$zip_path" | awk '{print tolower($1)}')"
+  [[ "$actual" == "$expected" ]]
+}
+
 install_app() {
-  local app_src="$1" stage candidate had_existing=0
+  local app_src="$1" stage candidate had_existing=0 identity
   mkdir -p "$DEST" || return 1
   stage="$(mktemp -d "$DEST/.liuli-upgrade.XXXXXXXX")" || return 1
   candidate="$stage/Liuli.app"
@@ -56,6 +155,18 @@ install_app() {
     echo "安装包复制失败或资源不完整，已保留原版本。" >&2
     rm -rf "$stage"
     return 1
+  fi
+  xattr -dr com.apple.quarantine "$candidate" 2>/dev/null || true
+  if codesign -dv "$candidate" >/dev/null 2>&1; then
+    identity="$(ensure_signing_identity)"
+    local sign_kc="${HOME}/.liuli/signing/liuli-signing.keychain-db"
+    if [[ "$identity" != "-" ]]; then
+      if [[ -s "$sign_kc" ]] && ! security find-identity -v -p codesigning 2>/dev/null | grep -F "$identity" >/dev/null; then
+        codesign --force --keychain "$sign_kc" --sign "$identity" --identifier app.liuli.desktop --timestamp=none "$candidate" >/dev/null 2>&1 || true
+      else
+        codesign --force --sign "$identity" --identifier app.liuli.desktop --timestamp=none "$candidate" >/dev/null 2>&1 || true
+      fi
+    fi
   fi
   if [[ -e "$DEST/Liuli.app" ]]; then
     had_existing=1
@@ -76,7 +187,7 @@ install_app() {
   fi
   rm -rf "$stage"
   xattr -dr com.apple.quarantine "$DEST/Liuli.app" 2>/dev/null || true
-  if codesign -dv "$DEST/Liuli.app" 2>&1 | grep -q 'Signature=adhoc'; then
+  if codesign -dv "$DEST/Liuli.app" 2>&1 | grep 'Signature=adhoc' >/dev/null; then
     /usr/bin/tccutil reset Accessibility app.liuli.desktop >/dev/null 2>&1 || true
     /usr/bin/tccutil reset ScreenCapture app.liuli.desktop >/dev/null 2>&1 || true
     if [[ "$had_existing" == "1" ]]; then
@@ -87,9 +198,9 @@ install_app() {
 }
 
 download_release() {
-  local url zip tmp
+  local meta url sums_url asset_name zip sums tmp
   echo "查找 GitHub Releases 预编译包…"
-  url="$(python3 - "$REPO" <<'PY'
+  meta="$(python3 - "$REPO" <<'PY'
 import json, sys, urllib.error, urllib.request
 repo = sys.argv[1]
 req = urllib.request.Request(
@@ -99,22 +210,46 @@ req = urllib.request.Request(
 try:
     with urllib.request.urlopen(req, timeout=20) as resp:
         data = json.load(resp)
-except urllib.error.HTTPError as e:
+except urllib.error.HTTPError:
     sys.exit(1)
+zip_url = ""
+zip_name = ""
+sums_url = ""
 for asset in data.get("assets") or []:
     name = asset.get("name") or ""
-    if name.endswith(".zip") and "Liuli" in name and "windows" not in name.lower():
-        print(asset["browser_download_url"])
-        sys.exit(0)
-sys.exit(1)
+    if name.lower() == "sha256sums.txt":
+        sums_url = asset.get("browser_download_url") or ""
+    elif not zip_url and name.endswith(".zip") and "Liuli" in name and "windows" not in name.lower():
+        zip_url = asset.get("browser_download_url") or ""
+        zip_name = name
+if not zip_url:
+    sys.exit(1)
+print(zip_url)
+if sums_url and zip_name:
+    print(sums_url)
+    print(zip_name)
 PY
 )" || return 1
+  url="$(sed -n '1p' <<<"$meta")"
+  sums_url="$(sed -n '2p' <<<"$meta")"
+  asset_name="$(sed -n '3p' <<<"$meta")"
   [[ -n "$url" ]] || return 1
   echo "下载 $url"
   tmp="$(mktemp -d)" || return 2
   zip="$tmp/Liuli.zip"
-  if ! curl -fL --progress-bar -o "$zip" "$url" ||
-     ! ditto -x -k "$zip" "$tmp" ||
+  if ! curl -fL --progress-bar -o "$zip" "$url"; then
+    rm -rf "$tmp"
+    return 2
+  fi
+  if [[ -n "$sums_url" && -n "$asset_name" ]]; then
+    sums="$tmp/SHA256SUMS.txt"
+    if ! curl -fsSL -o "$sums" "$sums_url" || ! verify_sha256_manifest "$zip" "$asset_name" "$sums"; then
+      echo "安装包 SHA-256 校验未通过，已取消安装。" >&2
+      rm -rf "$tmp"
+      return 2
+    fi
+  fi
+  if ! ditto -x -k "$zip" "$tmp" ||
      [[ ! -x "$tmp/Liuli.app/Contents/Resources/runtime/node" ]] ||
      ! install_app "$tmp/Liuli.app"; then
     rm -rf "$tmp"

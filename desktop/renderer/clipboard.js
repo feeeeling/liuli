@@ -25,12 +25,26 @@ function render(result, reset) {
     const copy = document.createElement("span"); copy.className = "entry-copy";
     const preview = document.createElement("span"); preview.className = "entry-preview"; preview.textContent = entry.preview;
     const meta = document.createElement("div"); meta.className = "entry-meta";
+    if (entry.source) {
+      const appBadge = document.createElement("span");
+      appBadge.className = "entry-badge";
+      appBadge.textContent = entry.source;
+      meta.append(appBadge);
+    }
+    if (entry.type === "image" && entry.width > 0 && entry.height > 0) {
+      const dimBadge = document.createElement("span");
+      dimBadge.className = "entry-badge";
+      dimBadge.textContent = `${entry.width}×${entry.height}`;
+      meta.append(dimBadge);
+    }
     const date = new Date(entry.timestamp);
-    meta.textContent = `${entry.source ? entry.source + " · " : ""}${date.toLocaleString([], { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}`;
+    const timeText = document.createElement("span");
+    timeText.textContent = date.toLocaleString([], { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+    meta.append(timeText);
     copy.append(preview, meta);
     row.append(icon, copy);
     if (index < 9) { const number = document.createElement("span"); number.className = "entry-number"; number.textContent = `Alt ${index + 1}`; row.append(number); }
-    row.addEventListener("click", () => { select(index); void use(index); });
+    row.addEventListener("click", event => { select(index); void use(index, event.shiftKey ? false : undefined); });
     row.addEventListener("pointermove", () => select(index));
     $("entries").append(row);
   });
@@ -39,7 +53,7 @@ function render(result, reset) {
   $("empty").textContent = $("search").value ? "没有匹配的记录" : state.error || "复制文字或图片后，会出现在这里";
   $("status").textContent = state.error || `${state.recording ? "监听中" : state.enabled ? "正在准备" : "已暂停"} · ${result.total} 条${result.total > entries.length ? `，显示前 ${entries.length} 条` : ""}`;
   $("pause").textContent = state.enabled ? "暂停记录" : "继续记录";
-  $("enter-hint").textContent = "↵ 复制";
+  $("enter-hint").textContent = state.autoPaste === false ? "↵ 复制" : "↵ 粘贴 · ⇧↵ 仅复制";
   select(Math.max(0, entries.findIndex(entry => entry.id === previous)));
 }
 async function refresh(reset = false) {
@@ -51,7 +65,7 @@ async function refresh(reset = false) {
   } catch (error) { if (current === generation) fail(error); }
   return false;
 }
-async function use(index) {
+async function use(index, paste) {
   if (using) return;
   using = true; $("error").hidden = true;
   try {
@@ -60,7 +74,7 @@ async function use(index) {
     clearTimeout(timer);
     if (renderedQuery !== $("search").value && !await refresh(true)) return;
     if (index !== undefined) { if (!entries[index]) return; select(index); }
-    if (entries[selected]) await api.clipboardUse(entries[selected].id);
+    if (entries[selected]) await api.clipboardUse(entries[selected].id, typeof paste === "boolean" ? { paste } : undefined);
   }
   catch (error) { fail(error); }
   finally { using = false; }
@@ -72,10 +86,10 @@ $("pause").addEventListener("click", () => void api.clipboardRecording(!state?.e
 document.addEventListener("keydown", event => {
   if (event.isComposing) return;
   if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); select(selected + (event.key === "ArrowDown" ? 1 : -1)); }
-  if (event.key === "Enter" && !event.target.closest("button")) { event.preventDefault(); void use(); }
+  if (event.key === "Enter" && !event.target.closest("button")) { event.preventDefault(); void use(undefined, event.shiftKey ? false : undefined); }
   if (event.key === "Escape") { event.preventDefault(); void api.clipboardHide().catch(fail); }
   if (event.ctrlKey && event.key === "Delete" && entries[selected]) { event.preventDefault(); void api.clipboardRemove(entries[selected].id).then(refresh).catch(fail); }
-  if (event.altKey && /^[1-9]$/.test(event.key)) { event.preventDefault(); void use(Number(event.key) - 1); }
+  if (event.altKey && /^[1-9]$/.test(event.key)) { event.preventDefault(); void use(Number(event.key) - 1, event.shiftKey ? false : undefined); }
 });
 api.onCommand(command => { if (command.type === "clipboard-open") { $("search").value = ""; $("error").hidden = true; $("search").focus(); void refresh(true); } });
 api.onClipboardChanged(() => void refresh());

@@ -28,13 +28,22 @@ rm -rf \
   "$NM/.bin/tsc" \
   "$NM/.bin/esbuild"
 
-# Docs / examples shipped inside pi-coding-agent
+# Docs / examples / raw TS sources shipped inside dependencies
 rm -rf \
   "$NM/@earendil-works/pi-coding-agent/docs" \
-  "$NM/@earendil-works/pi-coding-agent/examples"
+  "$NM/@earendil-works/pi-coding-agent/examples" \
+  "$NM/openai/src"
 
-# Source maps
-find "$NM" -name '*.map' -type f -delete
+# Source maps, TypeScript declarations, and package docs
+find "$NM" \( \
+    -name '*.map' -o \
+    -name '*.d.ts' -o \
+    -name '*.d.mts' -o \
+    -name '*.d.cts' -o \
+    -iname 'README*.md' -o \
+    -iname 'CHANGELOG*.md' -o \
+    -iname 'HISTORY*.md' \
+  \) -type f -delete
 
 # Nested @esbuild: keep only this Mac's binary
 while IFS= read -r dir; do

@@ -324,6 +324,7 @@ struct OverlayView: View {
     @Environment(AppState.self) private var state
     @FocusState private var followUpFocused: Bool
     @State private var followUpMiddleHeight: CGFloat = 0
+    @State private var activeVocabID: String?
 
     private var fillsWindow: Bool {
         state.panelManualSize != nil || state.panelLiveResizing || state.followUpOpen
@@ -476,6 +477,29 @@ struct OverlayView: View {
 
     private var header: some View {
         HStack(spacing: 8) {
+            if let badge = state.activeContextBadge {
+                HStack(spacing: 4) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 9, weight: .semibold))
+                    Text(badge)
+                        .font(.system(size: 10, weight: .medium))
+                        .lineLimit(1)
+                    Button {
+                        state.dismissCurrentContext()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 8, weight: .bold))
+                    }
+                    .buttonStyle(.plain)
+                    .help("本次忽略阅读环境上下文")
+                }
+                .foregroundStyle(Color.secondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .background(
+                    Capsule().fill(Color.primary.opacity(0.06))
+                )
+            }
             Spacer(minLength: 0)
             IconButton(
                 systemName: state.isPinned ? "pin.fill" : "pin",
@@ -496,46 +520,104 @@ struct OverlayView: View {
         _ title: String,
         copy: @escaping () -> Void,
         enabled: Bool,
-        retry: (() -> Void)? = nil
+        speakText: String? = nil,
+        speakTag: String? = nil,
+        editAction: (() -> Void)? = nil,
+        submitAction: (() -> Void)? = nil,
+        retry: (() -> Void)? = nil,
+        wikiCapture: (() -> Void)? = nil,
+        wikiCaptured: Bool = false
     ) -> some View {
         HStack(spacing: 6) {
             Text(title)
-                .font(LiuliTheme.captionFont.weight(.semibold))
+                .font(LiuliTheme.captionFont(scale: state.panelFontScale).weight(.semibold))
                 .foregroundStyle(Color.secondary)
-            Button(action: copy) {
-                Image(systemName: "doc.on.doc")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(enabled ? Color.secondary : Color.secondary.opacity(0.35))
-            }
-            .buttonStyle(.plain)
-            .disabled(!enabled)
-            .help("拷贝\(title)")
-            if let retry {
-                Button(action: retry) {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Color.secondary)
+            CheckmarkIconButton(
+                systemName: "doc.on.doc",
+                help: "拷贝\(title)",
+                enabled: enabled,
+                action: copy
+            )
+            if let speakTag, let speakText {
+                let speaking = state.speech.speakingTag == speakTag
+                CheckmarkIconButton(
+                    systemName: speaking ? "stop.fill" : "speaker.wave.2",
+                    help: speaking ? "停止朗读" : "朗读\(title)",
+                    enabled: !speakText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    active: speaking,
+                    showCheckOnTap: false
+                ) {
+                    state.speech.toggleSpeak(speakText, tag: speakTag)
                 }
-                .buttonStyle(.plain)
-                .disabled(state.isStreaming || (state.sourceText.isEmpty && state.screenshot == nil))
-                .help("重试")
+            }
+            if let editAction {
+                CheckmarkIconButton(
+                    systemName: "pencil",
+                    help: "编辑原文",
+                    showCheckOnTap: false,
+                    action: editAction
+                )
+            }
+            if let retry {
+                CheckmarkIconButton(
+                    systemName: "arrow.clockwise",
+                    help: "重试",
+                    enabled: !state.isStreaming && (!state.sourceText.isEmpty || state.screenshot != nil),
+                    showCheckOnTap: false,
+                    action: retry
+                )
+            }
+            if let wikiCapture, !state.effectiveDefaultWikiRoot.isEmpty {
+                CheckmarkIconButton(
+                    systemName: wikiCaptured ? "checkmark" : "bookmark",
+                    help: "一键记入默认 llm-wiki",
+                    enabled: enabled && !state.isCapturingWiki,
+                    active: wikiCaptured,
+                    action: wikiCapture
+                )
             }
             Spacer(minLength: 0)
+            if let submitAction {
+                Button(action: submitAction) {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(
+                            !state.isStreaming && !state.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                ? Color.accentColor
+                                : Color.secondary.opacity(0.35)
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(state.isStreaming || state.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .help("开始翻译")
+            }
         }
     }
 
     @ViewBuilder
     private var sourceBlock: some View {
         VStack(alignment: .leading, spacing: 4) {
-            sectionTitle("原文", copy: state.copySource, enabled: !state.sourceText.isEmpty)
-            if state.needsKeyWindow {
+            sectionTitle(
+                "原文",
+                copy: state.copySource,
+                enabled: !state.sourceText.isEmpty,
+                speakText: state.sourceText,
+                speakTag: "source",
+                editAction: !state.isEditingSource && !state.sourceText.isEmpty ? {
+                    state.beginEditingSource()
+                } : nil,
+                submitAction: state.isEditingSource ? { state.retry() } : nil
+            )
+            if state.isEditingSource {
                 TextEditor(text: Bindable(state).sourceText)
-                    .font(LiuliTheme.bodyFont)
+                    .font(LiuliTheme.bodyFont(scale: state.panelFontScale))
                     .scrollContentBackground(.hidden)
                     .scrollIndicators(.never)
                     .focusEffectDisabled()
                     .background(EditorChromeStripper())
                     .frame(minHeight: 48, maxHeight: 96)
+            } else if state.isRecognizingLocalOCR && state.sourceText.isEmpty {
+                SkeletonPlaceholderView(lines: 1)
             } else if !state.sourceText.isEmpty {
                 GlassScrollView(maxHeight: 96) {
                     sourceTextView
@@ -547,32 +629,83 @@ struct OverlayView: View {
     @ViewBuilder
     private var sourceBlockWithoutInnerScroll: some View {
         VStack(alignment: .leading, spacing: 4) {
-            sectionTitle("原文", copy: state.copySource, enabled: !state.sourceText.isEmpty)
-            if !state.sourceText.isEmpty {
+            sectionTitle(
+                "原文",
+                copy: state.copySource,
+                enabled: !state.sourceText.isEmpty,
+                speakText: state.sourceText,
+                speakTag: "source",
+                editAction: !state.isEditingSource && !state.sourceText.isEmpty ? {
+                    state.beginEditingSource()
+                } : nil,
+                submitAction: state.isEditingSource ? { state.retry() } : nil
+            )
+            if state.isEditingSource {
+                TextEditor(text: Bindable(state).sourceText)
+                    .font(LiuliTheme.bodyFont(scale: state.panelFontScale))
+                    .scrollContentBackground(.hidden)
+                    .scrollIndicators(.never)
+                    .focusEffectDisabled()
+                    .background(EditorChromeStripper())
+                    .frame(minHeight: 48, maxHeight: 96)
+            } else if !state.sourceText.isEmpty {
                 sourceTextView
             }
         }
     }
 
+    @ViewBuilder
     private var sourceTextView: some View {
-        Text(state.sourceText)
-            .font(LiuliTheme.bodyFont)
-            .foregroundStyle(Color.primary.opacity(0.82))
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contextMenu {
-                Button("拷贝原文") { state.copySource() }
-            }
+        if !state.isStreaming,
+           state.enableDictionaryHighlight,
+           !state.vocabItems.isEmpty,
+           state.mode == .translate || state.mode == .ocrTranslate
+        {
+            HighlightedTextView(
+                text: state.sourceText,
+                role: .source,
+                font: LiuliTheme.nsBodyFont(scale: state.panelFontScale),
+                textColor: NSColor.labelColor.withAlphaComponent(0.84),
+                vocab: state.vocabItems,
+                activeVocabID: $activeVocabID,
+                state: state,
+                onSingleClick: { state.beginEditingSource() }
+            )
+        } else {
+            Text(state.sourceText)
+                .font(LiuliTheme.bodyFont(scale: state.panelFontScale))
+                .foregroundStyle(Color.primary.opacity(0.82))
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onTapGesture {
+                    if !state.isStreaming {
+                        state.beginEditingSource()
+                    }
+                }
+                .contextMenu {
+                    Button("拷贝原文") { state.copySource() }
+                }
+        }
     }
 
     @ViewBuilder
     private var resultBlock: some View {
+        let primaryCaptureKey = "primary:\(state.resultText.hashValue)"
         VStack(alignment: .leading, spacing: 6) {
             sectionTitle(
                 state.mode == .ocr ? "识别" : (state.mode == .latex ? "LaTeX" : "译文"),
                 copy: state.copyResult,
                 enabled: !displayResult.isEmpty,
-                retry: state.retry
+                speakText: state.mode == .latex ? nil : displayResult,
+                speakTag: state.mode == .latex ? nil : "result",
+                retry: state.retry,
+                wikiCapture: !displayResult.isEmpty && !state.isStreaming ? {
+                    let body = state.sourceText.isEmpty
+                        ? displayResult
+                        : "原文：\(state.sourceText)\n\n译文：\(displayResult)"
+                    state.captureToWiki(term: state.sourceText.count <= 40 ? state.sourceText : nil, content: body, feedbackKey: primaryCaptureKey)
+                } : nil,
+                wikiCaptured: state.capturedWikiKeys.contains(primaryCaptureKey)
             )
             ScrollViewReader { proxy in
                 GlassScrollView(maxHeight: resultMaxHeight) {
@@ -590,40 +723,83 @@ struct OverlayView: View {
                         .frame(maxWidth: .infinity, minHeight: 72)
                 }
             }
+            if !state.followUpOpen, !state.wikiRefs.isEmpty {
+                WikiRefsBar(refs: state.wikiRefs, onOpen: state.openWikiRef)
+            }
         }
     }
 
     @ViewBuilder
     private var resultBlockWithoutInnerScroll: some View {
+        let primaryCaptureKey = "primary:\(state.resultText.hashValue)"
         VStack(alignment: .leading, spacing: 6) {
             sectionTitle(
                 state.mode == .ocr ? "识别" : (state.mode == .latex ? "LaTeX" : "译文"),
                 copy: state.copyResult,
                 enabled: !displayResult.isEmpty,
-                retry: state.retry
+                speakText: state.mode == .latex ? nil : displayResult,
+                speakTag: state.mode == .latex ? nil : "result",
+                retry: state.retry,
+                wikiCapture: !displayResult.isEmpty && !state.isStreaming ? {
+                    let body = state.sourceText.isEmpty
+                        ? displayResult
+                        : "原文：\(state.sourceText)\n\n译文：\(displayResult)"
+                    state.captureToWiki(term: state.sourceText.count <= 40 ? state.sourceText : nil, content: body, feedbackKey: primaryCaptureKey)
+                } : nil,
+                wikiCaptured: state.capturedWikiKeys.contains(primaryCaptureKey)
             )
             resultTextView
             if state.mode == .latex, !state.resultText.isEmpty, !state.isStreaming {
                 LatexPreview(latex: state.resultText)
                     .frame(maxWidth: .infinity, minHeight: 72)
             }
+            if !state.wikiRefs.isEmpty {
+                WikiRefsBar(refs: state.wikiRefs, onOpen: state.openWikiRef)
+            }
         }
     }
 
+    @ViewBuilder
     private var resultTextView: some View {
-        Text(streamingResult)
-            .font(state.mode == .ocr ? LiuliTheme.bodyFont : (state.resultText.isEmpty ? LiuliTheme.bodyFont : LiuliTheme.resultFont))
-            .foregroundStyle(displayResult.isEmpty && !state.isStreaming ? Color.secondary : Color.primary)
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contextMenu {
-                Button("拷贝") { state.copyResult() }
-                    .disabled(displayResult.isEmpty)
-            }
+        let streamingPrimary = state.isStreaming && !state.streamingFollowUp
+        if displayResult.isEmpty && (streamingPrimary || state.isRecognizingLocalOCR) {
+            SkeletonPlaceholderView(lines: 2)
+        } else if !streamingPrimary,
+                  state.enableDictionaryHighlight,
+                  !state.vocabItems.isEmpty,
+                  !displayResult.isEmpty,
+                  state.mode == .translate || state.mode == .ocrTranslate
+        {
+            HighlightedTextView(
+                text: displayResult,
+                role: .target,
+                font: LiuliTheme.nsResultFont(scale: state.panelFontScale),
+                textColor: NSColor.labelColor,
+                vocab: state.vocabItems,
+                activeVocabID: $activeVocabID,
+                state: state
+            )
+        } else {
+            Text(streamingResult)
+                .font(
+                    state.mode == .ocr
+                        ? LiuliTheme.bodyFont(scale: state.panelFontScale)
+                        : (state.resultText.isEmpty
+                            ? LiuliTheme.bodyFont(scale: state.panelFontScale)
+                            : LiuliTheme.resultFont(scale: state.panelFontScale))
+                )
+                .foregroundStyle(displayResult.isEmpty && !state.isStreaming ? Color.secondary : Color.primary)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contextMenu {
+                    Button("拷贝") { state.copyResult() }
+                        .disabled(displayResult.isEmpty)
+                }
+        }
     }
 
     private var showsSource: Bool {
-        state.mode != .ocr && (state.needsKeyWindow || !state.sourceText.isEmpty)
+        state.mode != .ocr && (state.isEditingSource || !state.sourceText.isEmpty || state.isRecognizingLocalOCR)
     }
 
     private var showsTargetLang: Bool {
@@ -672,16 +848,68 @@ struct OverlayView: View {
 
     @ViewBuilder
     private var followUpMessages: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             Divider().opacity(0.12)
             ForEach(Array(state.followUpMessages.enumerated()), id: \.element.id) { index, message in
                 let isLast = index == state.followUpMessages.count - 1
-                Text(followUpDisplay(message, isLast: isLast))
-                    .font(message.role == .user ? LiuliTheme.captionFont : LiuliTheme.bodyFont)
-                    .foregroundStyle(message.role == .user ? Color.secondary : Color.primary)
-                    .textSelection(.enabled)
+                let streaming = state.streamingFollowUp && isLast && message.role == .assistant
+                if message.role == .user {
+                    Text(message.text)
+                        .font(LiuliTheme.captionFont(scale: state.panelFontScale).weight(.medium))
+                        .foregroundStyle(Color.secondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .id(message.id)
+                } else {
+                    VStack(alignment: .leading, spacing: 5) {
+                        if message.text.isEmpty && streaming {
+                            SkeletonPlaceholderView(lines: 2)
+                        } else {
+                            RichMarkdownView(
+                                raw: followUpDisplay(message, isLast: isLast),
+                                scale: state.panelFontScale
+                            )
+                        }
+                        if !streaming, !message.text.isEmpty {
+                            HStack(spacing: 8) {
+                                if !message.wikiRefs.isEmpty {
+                                    WikiRefsBar(refs: message.wikiRefs, onOpen: state.openWikiRef)
+                                }
+                                Spacer(minLength: 4)
+                                let speakTag = "followup:\(message.id)"
+                                let speaking = state.speech.speakingTag == speakTag
+                                CheckmarkIconButton(
+                                    systemName: speaking ? "stop.fill" : "speaker.wave.2",
+                                    help: speaking ? "停止朗读" : "朗读回答",
+                                    active: speaking,
+                                    showCheckOnTap: false
+                                ) {
+                                    state.speech.toggleSpeak(message.text, tag: speakTag)
+                                }
+                                CheckmarkIconButton(
+                                    systemName: "doc.on.doc",
+                                    help: "拷贝回答"
+                                ) {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(message.text, forType: .string)
+                                }
+                                if !state.effectiveDefaultWikiRoot.isEmpty {
+                                    let key = "followup:\(message.id)"
+                                    CheckmarkIconButton(
+                                        systemName: state.capturedWikiKeys.contains(key) ? "checkmark" : "bookmark",
+                                        help: "记入默认 llm-wiki",
+                                        enabled: !state.isCapturingWiki,
+                                        active: state.capturedWikiKeys.contains(key)
+                                    ) {
+                                        state.captureToWiki(content: message.text, feedbackKey: key)
+                                    }
+                                }
+                            }
+                        }
+                    }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .id(message.id)
+                }
             }
         }
     }

@@ -20,6 +20,21 @@ enum EntryPoint {
             guard label.error == nil, label.fittingSize.width > 0, label.fittingSize.height > 0 else {
                 exit(1)
             }
+            let segments = RichMarkdownView.tokenizeInline("复杂度 $O(n^2)$ 与 `echo $PATH` 及 \\(x+1\\) 范围 $5-$10")
+            let expectedSegments: [RichMarkdownView.InlineSegment] = [
+                .markdown("复杂度 "),
+                .math("O(n^2)", display: false),
+                .markdown(" 与 `echo $PATH` 及 "),
+                .math("x+1", display: false),
+                .markdown(" 范围 $5-$10"),
+            ]
+            guard segments == expectedSegments,
+                  let inlineRendered = InlineMathRenderer.render(latex: #"O(n^2)"#, fontSize: 13),
+                  inlineRendered.image.size.width > 4,
+                  inlineRendered.image.size.height > 4
+            else {
+                exit(1)
+            }
             print("SwiftMath formula layout OK")
             return
         }
@@ -68,7 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         overlay = OverlayPanelController(state: appState)
-        clipboardPanel = ClipboardPanelController(history: appState.clipboardHistory) { [weak self] in self?.appState.openSettings?() }
+        clipboardPanel = ClipboardPanelController(state: appState, history: appState.clipboardHistory) { [weak self] in self?.appState.openSettings?() }
         hotKeys = HotKeyManager(state: appState)
         Task { await appState.clipboardHistory.start() }
         Permissions.requestNotifications()
@@ -150,6 +165,10 @@ struct MenuBarContent: View {
                 }
             }
             Divider()
+            Button(state.updater.availableRelease.map { "发现新版本 v\($0.version.description)…" } ?? "检查更新…") {
+                state.openSettings?()
+                Task { await state.updater.checkForUpdates() }
+            }
             SettingsLink {
                 Text("设置…")
             }
