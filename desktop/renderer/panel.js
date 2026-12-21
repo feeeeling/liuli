@@ -1190,20 +1190,13 @@ function applyUpdater(status) {
   if (installing) {
     btn.hidden = false;
     btn.disabled = true;
-    btn.textContent =
-      status.phase === "downloading" && status.progress > 0
-        ? `下载 ${Math.round(status.progress)}%…`
-        : status.phase === "verifying"
-          ? "校验中…"
-          : "重启中…";
     btn.title = status.message || "正在升级琉璃";
     return;
   }
   if (status.hasUpdate && status.latestVersion) {
     btn.hidden = false;
     btn.disabled = false;
-    btn.textContent = `↑ 升级 v${status.latestVersion}`;
-    btn.title = `发现新版本 v${status.latestVersion}，点击自动下载升级并重启`;
+    btn.title = `升级到 v${status.latestVersion}`;
     return;
   }
   btn.hidden = true;

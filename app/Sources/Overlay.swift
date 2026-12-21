@@ -1104,39 +1104,31 @@ struct OverlayView: View {
     @ViewBuilder
     private var panelUpgradeButton: some View {
         if state.updater.isInstallingUpdate {
-            HStack(spacing: 4) {
+            ZStack {
+                Circle()
+                    .fill(Color.accentColor.opacity(0.85))
                 ProgressView()
                     .controlSize(.mini)
-                    .scaleEffect(0.68)
+                    .scaleEffect(0.55)
                     .colorScheme(.dark)
-                Text(state.updater.shortProgressLabel)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .lineLimit(1)
             }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 7)
-            .frame(height: 18)
-            .background(Capsule(style: .continuous).fill(Color.accentColor.opacity(0.85)))
+            .frame(width: 16, height: 16)
             .help(state.updater.statusMessage)
         } else if let release = state.updater.availableRelease {
             Button {
                 Task { await state.updater.installUpdate() }
             } label: {
-                HStack(spacing: 3) {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 10.5, weight: .semibold))
-                    Text("升级 v\(release.version.description)")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .lineLimit(1)
+                ZStack {
+                    Circle()
+                        .fill(Color.accentColor)
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(.white)
                 }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 7)
-                .frame(height: 18)
-                .background(Capsule(style: .continuous).fill(Color.accentColor))
+                .frame(width: 16, height: 16)
             }
             .buttonStyle(.plain)
-            .fixedSize()
-            .help("发现新版本 v\(release.version.description)，点击自动下载升级并重启")
+            .help("升级到 v\(release.version.description)")
         }
     }
 
