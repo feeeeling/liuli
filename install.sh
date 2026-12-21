@@ -44,13 +44,13 @@ ensure_pi() {
 }
 
 ensure_signing_identity() {
-  local name="Liuli Developer" dir="${HOME}/.liuli/signing"
+  local name="Liuli Developer" dir="${LIULI_SIGNING_DIR:-${HOME}/.liuli/signing}"
   local key crt p12 cnf pw_file kc kc_pass need_cert=0 openssl_bin="${OPENSSL_BIN:-/usr/bin/openssl}"
   if [[ "${CI:-}" == "true" ]]; then
     echo "-"
     return 0
   fi
-  if security find-identity -v -p codesigning 2>/dev/null | grep -F "$name" >/dev/null; then
+  if [[ -z "${LIULI_SIGNING_DIR:-}" ]] && security find-identity -v -p codesigning 2>/dev/null | grep -F "$name" >/dev/null; then
     echo "$name"
     return 0
   fi
@@ -111,6 +111,7 @@ EOF
   security set-keychain-settings "$kc" >/dev/null 2>&1 || true
   security unlock-keychain -p "$kc_pass" "$kc" >/dev/null 2>&1 || { echo "-"; return 0; }
 
+  mkdir -p "${HOME}/Library/Preferences" 2>/dev/null || true
   local real_kc kc_line kc_entry kc_found=0
   real_kc="$(cd "$(dirname "$kc")" && pwd -P)/$(basename "$kc")"
   local kc_cmd=(security list-keychains -d user -s)
@@ -159,9 +160,12 @@ verify_sha256_manifest() {
 }
 
 resolve_signing_cert_sha1() {
-  local identity="$1" sign_kc="${HOME}/.liuli/signing/liuli-signing.keychain-db"
-  local sign_crt="${HOME}/.liuli/signing/liuli.crt" openssl_bin="${OPENSSL_BIN:-/usr/bin/openssl}" sha1=""
-  sha1="$(security find-identity -v -p codesigning 2>/dev/null | awk -v name="\"$identity\"" '$0 ~ name && length($2) == 40 { print tolower($2); exit }')"
+  local identity="$1" sign_dir="${LIULI_SIGNING_DIR:-${HOME}/.liuli/signing}"
+  local sign_kc="${sign_dir}/liuli-signing.keychain-db"
+  local sign_crt="${sign_dir}/liuli.crt" openssl_bin="${OPENSSL_BIN:-/usr/bin/openssl}" sha1=""
+  if [[ -z "${LIULI_SIGNING_DIR:-}" ]]; then
+    sha1="$(security find-identity -v -p codesigning 2>/dev/null | awk -v name="\"$identity\"" '$0 ~ name && length($2) == 40 { print tolower($2); exit }')"
+  fi
   if [[ -z "$sha1" && -s "$sign_kc" ]]; then
     sha1="$(security find-identity -p codesigning "$sign_kc" 2>/dev/null | awk -v name="\"$identity\"" '$0 ~ name && length($2) == 40 { print tolower($2); exit }')"
     if [[ -z "$sha1" && -s "$sign_crt" ]]; then
@@ -190,11 +194,15 @@ install_app() {
   xattr -dr com.apple.quarantine "$candidate" 2>/dev/null || true
   if codesign -dv "$candidate" >/dev/null 2>&1; then
     identity="$(ensure_signing_identity)"
-    local sign_kc="${HOME}/.liuli/signing/liuli-signing.keychain-db" cert_sha1=""
+    local sign_dir="${LIULI_SIGNING_DIR:-${HOME}/.liuli/signing}"
+    local sign_kc="${sign_dir}/liuli-signing.keychain-db" cert_sha1=""
+    if [[ -e "$sign_kc" ]]; then
+      sign_kc="$(cd "$(dirname "$sign_kc")" && pwd -P)/$(basename "$sign_kc")"
+    fi
     if [[ "$identity" != "-" ]]; then
       cert_sha1="$(resolve_signing_cert_sha1 "$identity")"
       local sign_cmd=(codesign --force)
-      if [[ -s "$sign_kc" ]] && ! security find-identity -v -p codesigning 2>/dev/null | grep -F "$identity" >/dev/null; then
+      if [[ -s "$sign_kc" ]] && { [[ -n "${LIULI_SIGNING_DIR:-}" ]] || ! security find-identity -v -p codesigning 2>/dev/null | grep -F "$identity" >/dev/null; }; then
         sign_cmd+=(--keychain "$sign_kc")
       fi
       sign_cmd+=(--sign "$identity" --identifier app.liuli.desktop)

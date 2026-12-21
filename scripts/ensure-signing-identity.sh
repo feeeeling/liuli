@@ -14,7 +14,7 @@ if security find-identity -v -p codesigning 2>/dev/null | grep -F "$NAME" >/dev/
   exit 0
 fi
 
-DIR="${HOME}/.liuli/signing"
+DIR="${LIULI_SIGNING_DIR:-${HOME}/.liuli/signing}"
 mkdir -p "$DIR"
 chmod 700 "$DIR" 2>/dev/null || true
 KEY="$DIR/liuli.key"
@@ -75,6 +75,7 @@ security set-keychain-settings "$KC" >/dev/null 2>&1 || true
 security unlock-keychain -p "$KC_PASS" "$KC" >/dev/null 2>&1 || { echo "-"; exit 0; }
 
 # macOS 15 codesign --keychain requires the keychain to be present in the user search list.
+mkdir -p "${HOME}/Library/Preferences" 2>/dev/null || true
 REAL_KC="$(cd "$(dirname "$KC")" && pwd -P)/$(basename "$KC")"
 KC_CMD=(security list-keychains -d user -s)
 KC_FOUND=0

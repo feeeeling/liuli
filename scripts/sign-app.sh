@@ -6,8 +6,12 @@ BUNDLE_ID="${2:-app.liuli.desktop}"
 MODE="${3:-release}"
 
 IDENTITY="$("$ROOT/scripts/ensure-signing-identity.sh")"
-SIGN_KC="${HOME}/.liuli/signing/liuli-signing.keychain-db"
-SIGN_CRT="${HOME}/.liuli/signing/liuli.crt"
+SIGN_DIR="${LIULI_SIGNING_DIR:-${HOME}/.liuli/signing}"
+SIGN_KC="${SIGN_DIR}/liuli-signing.keychain-db"
+if [[ -e "$SIGN_KC" ]]; then
+  SIGN_KC="$(cd "$(dirname "$SIGN_KC")" && pwd -P)/$(basename "$SIGN_KC")"
+fi
+SIGN_CRT="${SIGN_DIR}/liuli.crt"
 OPENSSL_BIN="${OPENSSL_BIN:-/usr/bin/openssl}"
 
 sign_adhoc() {

@@ -76,30 +76,29 @@ install_app "$candidate"
     kc_entry="$(sed -E 's/^[[:space:]]*"(.*)"[[:space:]]*$/\1/' <<<"$kc_line")"
     [[ -n "$kc_entry" ]] && restore_cmd+=("$kc_entry")
   done < <(security list-keychains -d user 2>/dev/null || true)
+  LIULI_SIGNING_DIR="$root/fake-signing"
+  export LIULI_SIGNING_DIR
   cleanup_test_keychain() {
-    security delete-keychain "$HOME/.liuli/signing/liuli-signing.keychain-db" >/dev/null 2>&1 || true
+    security delete-keychain "$LIULI_SIGNING_DIR/liuli-signing.keychain-db" >/dev/null 2>&1 || true
     if [[ ${#restore_cmd[@]} -gt 5 ]]; then
       "${restore_cmd[@]}" >/dev/null 2>&1 || true
     fi
   }
   trap cleanup_test_keychain EXIT
 
-  HOME="$root/fake-home"
-  export HOME
   CI=""
   export CI
-  mkdir -p "$HOME"
   id_first="$(ensure_signing_identity)"
   [[ "$id_first" == "Liuli Developer" ]]
-  /usr/bin/openssl x509 -in "$HOME/.liuli/signing/liuli.crt" -noout -text | grep -q "Code Signing"
-  key_hash_before="$(shasum -a 256 "$HOME/.liuli/signing/liuli.key" | awk '{print $1}')"
-  chmod 644 "$HOME/.liuli/signing/liuli.key" "$HOME/.liuli/signing/liuli.p12"
+  /usr/bin/openssl x509 -in "$LIULI_SIGNING_DIR/liuli.crt" -noout -text | grep -q "Code Signing"
+  key_hash_before="$(shasum -a 256 "$LIULI_SIGNING_DIR/liuli.key" | awk '{print $1}')"
+  chmod 644 "$LIULI_SIGNING_DIR/liuli.key" "$LIULI_SIGNING_DIR/liuli.p12"
   id_second="$(ensure_signing_identity)"
   [[ "$id_second" == "Liuli Developer" ]]
-  key_hash_after="$(shasum -a 256 "$HOME/.liuli/signing/liuli.key" | awk '{print $1}')"
+  key_hash_after="$(shasum -a 256 "$LIULI_SIGNING_DIR/liuli.key" | awk '{print $1}')"
   [[ "$key_hash_before" == "$key_hash_after" ]]
-  [[ "$(stat -f '%Lp' "$HOME/.liuli/signing/liuli.key")" == "600" ]]
-  [[ "$(stat -f '%Lp' "$HOME/.liuli/signing/liuli.p12")" == "600" ]]
+  [[ "$(stat -f '%Lp' "$LIULI_SIGNING_DIR/liuli.key")" == "600" ]]
+  [[ "$(stat -f '%Lp' "$LIULI_SIGNING_DIR/liuli.p12")" == "600" ]]
   unset -f codesign
   real_app="$root/real-src.app"
   real_dest="$root/RealApplications"
@@ -127,7 +126,9 @@ PLIST
   tccutil() { :; }
   DEST="$real_dest" install_app "$real_app"
   /usr/bin/codesign --verify --verbose=4 --deep --strict "$real_dest/Liuli.app"
-  /usr/bin/codesign -d -r- "$real_dest/Liuli.app" 2>&1 | grep -q 'certificate leaf = H"'
+  req_out="$(/usr/bin/codesign -d -r- "$real_dest/Liuli.app" 2>&1)"
+  echo "$req_out"
+  grep -q 'certificate leaf = H"' <<<"$req_out"
 )
 download_release() { return 2; }
 build_from_source() { exit 9; }
