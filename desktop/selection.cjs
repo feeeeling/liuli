@@ -10,6 +10,16 @@ function helperPath(packaged, resourcesPath) {
 
 function formatReading(reading) {
   if (!reading || typeof reading !== "object") return undefined;
+  const title = String(reading.windowTitle || "").trim();
+  const app = String(reading.appName || "").trim();
+  if (
+    title === "琉璃 Liuli" ||
+    title.startsWith("琉璃 · ") ||
+    app.toLowerCase() === "liuli" ||
+    app === "琉璃"
+  ) {
+    return undefined;
+  }
   const lines = [];
   if (reading.appName) lines.push(`应用：${reading.appName}`);
   if (reading.windowTitle) lines.push(`窗口：${reading.windowTitle}`);
@@ -40,10 +50,14 @@ async function captureSelection({ packaged = false, resourcesPath, copyOnly = fa
   return { ...result, readingInfo: formatReading(result.reading) };
 }
 
-async function captureReadingContext({ packaged = false, resourcesPath } = {}) {
+async function captureReadingContext({ packaged = false, resourcesPath, targetHwnd, selfPid = process.pid } = {}) {
   try {
     const helper = helperPath(packaged, resourcesPath);
-    const { stdout } = await promisify(execFile)(helper, ["--context-only"], {
+    const args = ["--context-only"];
+    if (targetHwnd && /^[0-9]+$/.test(String(targetHwnd))) {
+      args.push(String(targetHwnd), String(selfPid || 0));
+    }
+    const { stdout } = await promisify(execFile)(helper, args, {
       windowsHide: true, timeout: 1500, maxBuffer: 256 * 1024, encoding: "utf8",
     });
     const result = JSON.parse(stdout.replace(/^\uFEFF/, ""));

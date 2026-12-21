@@ -96,8 +96,19 @@ internal static class SelectionCapture
             bool contextOnly = args.Length >= 1 && args[0] == "--context-only";
             bool copyOnly = args.Length >= 1 && args[0] == "--copy-only";
 
-            var foreground = GetForegroundWindow();
-            if (foreground == IntPtr.Zero) {
+            IntPtr explicitTarget = IntPtr.Zero;
+            uint excludedPid = 0;
+            if (contextOnly && args.Length >= 2) {
+                long parsedHwnd;
+                if (Int64.TryParse(args[1], out parsedHwnd) && parsedHwnd != 0)
+                    explicitTarget = new IntPtr(parsedHwnd);
+            }
+            if (contextOnly && args.Length >= 3) {
+                UInt32.TryParse(args[2], out excludedPid);
+            }
+
+            var foreground = explicitTarget != IntPtr.Zero ? explicitTarget : GetForegroundWindow();
+            if (foreground == IntPtr.Zero || !IsWindow(foreground)) {
                 if (contextOnly) {
                     Console.Write(new JavaScriptSerializer().Serialize(new { reading = (object)null }));
                     return;
@@ -108,16 +119,19 @@ internal static class SelectionCapture
             uint owner;
             uint foregroundThread = GetWindowThreadProcessId(foreground, out owner);
             string processName = GetProcessLowerName(owner);
+            bool isSelfApp = (excludedPid != 0 && owner == excludedPid) || processName == "liuli";
             bool isPrivacyApp = Array.IndexOf(PrivacyApps, processName) >= 0;
 
             if (!contextOnly && IsWin32PasswordControl(foregroundThread))
                 throw new InvalidOperationException("不能读取密码输入框。");
 
-            string appDisplay = isPrivacyApp ? "" : GetAppDisplayName(owner, processName);
-            string winTitle = isPrivacyApp ? "" : ReadWindowTitle(foreground);
+            string appDisplay = (isPrivacyApp || isSelfApp) ? "" : GetAppDisplayName(owner, processName);
+            string winTitle = (isPrivacyApp || isSelfApp) ? "" : ReadWindowTitle(foreground);
+            if (winTitle == "琉璃 Liuli" || winTitle.StartsWith("琉璃 · ", StringComparison.Ordinal))
+                isSelfApp = true;
 
             if (contextOnly) {
-                if (isPrivacyApp || IsWin32PasswordControl(foregroundThread) || IsFocusedPasswordElement()) {
+                if (isSelfApp || isPrivacyApp || (explicitTarget == IntPtr.Zero && (IsWin32PasswordControl(foregroundThread) || IsFocusedPasswordElement())) || IsWin32PasswordControl(foregroundThread)) {
                     Console.Write(new JavaScriptSerializer().Serialize(new { reading = (object)null }));
                 } else {
                     Console.Write(new JavaScriptSerializer().Serialize(new {

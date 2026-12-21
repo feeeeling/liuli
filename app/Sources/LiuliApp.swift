@@ -149,6 +149,11 @@ struct MenuBarContent: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(state.status)
                 .foregroundStyle(.secondary)
+            if state.daemonConnected, state.models.isEmpty, state.modelName.isEmpty {
+                Button("前往「设置 → 账号」登录供应商…") {
+                    state.openSettingsTab(.accounts)
+                }
+            }
             Divider()
             Button("选中翻译") { state.translateSelection(fromMenu: true) }
             Button("截图翻译") { state.screenshotTranslate() }

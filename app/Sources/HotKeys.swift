@@ -106,9 +106,8 @@ final class HotKeyManager {
         state.onHotKeysChanged = { [weak self] in self?.reregister() }
 
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, event.keyCode == 53,
+            guard let self,
                   self.state.isPanelVisible,
-                  !self.state.isPinned,
                   !self.state.isSelectingRegion,
                   !self.state.clipboardHistory.isVisible
             else {
@@ -117,13 +116,75 @@ final class HotKeyManager {
             if let keyWindow = NSApp.keyWindow, !(keyWindow is OverlayPanel) {
                 return event
             }
-            self.state.hideIfAllowed()
+            if let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.hasMarkedText() {
+                return event
+            }
+            let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if (event.keyCode == 36 || event.keyCode == 76),
+               mods == .command,
+               self.state.isEditingSource,
+               !self.state.isStreaming
+            {
+                if !self.state.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || self.state.screenshot != nil {
+                    self.state.retry()
+                } else {
+                    self.state.lastError = "请输入要翻译的文字"
+                }
+                return nil
+            }
+            guard event.keyCode == 53, !self.state.isPinned else {
+                return event
+            }
+            self.state.hideIfAllowed(restoreFocus: true)
             return nil
         }
         clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in
             guard let self, self.state.isPanelVisible else { return }
-            self.state.hideIfAllowed()
+            if Self.isSystemMenuBarOrInputSwitcherClick(at: NSEvent.mouseLocation) {
+                return
+            }
+            self.state.hideIfAllowed(restoreFocus: false)
         }
+    }
+
+    private static let preservedClickOwners: Set<String> = [
+        "TextInputMenuAgent",
+        "TextInputSwitcher",
+        "SystemUIServer",
+        "ControlCenter",
+        "SCIM",
+        "ChineseIM",
+        "TrackpadIM",
+    ]
+
+    private static func isSystemMenuBarOrInputSwitcherClick(at mouse: NSPoint) -> Bool {
+        if let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }),
+           screen.frame.maxY > screen.visibleFrame.maxY,
+           mouse.y >= screen.visibleFrame.maxY - 1
+        {
+            return true
+        }
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? NSScreen.main?.frame.height ?? 0
+        guard primaryHeight > 0 else { return false }
+        let cgPoint = CGPoint(x: mouse.x, y: primaryHeight - mouse.y)
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return false
+        }
+        for info in list {
+            guard let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: boundsDict),
+                  rect.contains(cgPoint)
+            else {
+                continue
+            }
+            let owner = (info[kCGWindowOwnerName as String] as? String) ?? ""
+            let layer = (info[kCGWindowLayer as String] as? Int) ?? 0
+            if preservedClickOwners.contains(owner) || (layer >= Int(CGWindowLevelForKey(.statusWindow)) && owner != "琉璃" && owner != "Liuli") {
+                return true
+            }
+            break
+        }
+        return false
     }
 
     func reregister() {

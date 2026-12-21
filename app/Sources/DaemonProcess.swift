@@ -88,6 +88,7 @@ enum DaemonProcess {
         env["LIULI_READY_FILE"] = ready.path
         env["NODE_USE_ENV_PROXY"] = "1"
         env["NO_PROXY"] = env["NO_PROXY"] ?? "127.0.0.1,localhost,::1"
+        env["PI_CODING_AGENT_DIR"] = resolveAgentDirectory(environment: env)
         for (key, value) in ProxyDiscovery.environment() {
             if env[key] == nil || env[key]?.isEmpty == true {
                 env[key] = value
@@ -111,6 +112,28 @@ enum DaemonProcess {
         } catch {
             NSLog("[liuli] failed to start daemon: \(error)")
         }
+    }
+
+    static func resolveAgentDirectory(environment: [String: String]) -> String {
+        if let custom = environment["PI_CODING_AGENT_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !custom.isEmpty
+        {
+            return custom
+        }
+        let fm = FileManager.default
+        let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+        let target = home.appending(path: ".liuli/agent", directoryHint: .isDirectory)
+        let legacy = home.appending(path: ".pi/agent", directoryHint: .isDirectory)
+        try? fm.createDirectory(at: target, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        for fileName in ["auth.json", "models.json", "settings.json"] {
+            let dst = target.appending(path: fileName)
+            let src = legacy.appending(path: fileName)
+            if !fm.fileExists(atPath: dst.path), fm.fileExists(atPath: src.path) {
+                try? fm.copyItem(at: src, to: dst)
+                try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dst.path)
+            }
+        }
+        return target.path
     }
 }
 

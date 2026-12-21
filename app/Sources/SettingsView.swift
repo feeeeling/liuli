@@ -3,18 +3,25 @@ import ServiceManagement
 import SwiftUI
 
 struct SettingsView: View {
+    @Environment(AppState.self) private var state
+
     var body: some View {
-        TabView {
+        TabView(selection: Bindable(state).settingsTab) {
             GeneralSettingsTab()
                 .tabItem { Label("通用", systemImage: "gear") }
+                .tag(SettingsTab.general)
             ShortcutsSettingsTab()
                 .tabItem { Label("快捷键", systemImage: "keyboard") }
+                .tag(SettingsTab.shortcuts)
             ModelsSettingsTab()
                 .tabItem { Label("模型", systemImage: "cpu") }
+                .tag(SettingsTab.models)
             AccountsSettingsTab()
                 .tabItem { Label("账号", systemImage: "person.crop.circle") }
+                .tag(SettingsTab.accounts)
             PrivacySettingsTab()
                 .tabItem { Label("权限", systemImage: "lock.shield") }
+                .tag(SettingsTab.privacy)
         }
         .frame(minWidth: 520, idealWidth: 580, minHeight: 380, idealHeight: 460)
     }
@@ -26,6 +33,22 @@ private struct GeneralSettingsTab: View {
 
     var body: some View {
         Form {
+            if state.daemonConnected, state.models.isEmpty, state.modelName.isEmpty {
+                Section {
+                    HStack(spacing: 10) {
+                        Image(systemName: "person.crop.circle.badge.exclamationmark")
+                            .foregroundStyle(.orange)
+                        Text("尚未登录模型供应商，翻译与 OCR 精修需先配置账号。")
+                            .font(.callout)
+                        Spacer()
+                        Button("前往「账号」登录…") {
+                            state.settingsTab = .accounts
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                }
+            }
             Section("翻译与外观") {
                 Picker("目标语言", selection: Bindable(state).targetLang) {
                     ForEach(TargetLang.allCases) { lang in
@@ -509,7 +532,7 @@ private struct PrivacySettingsTab: View {
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("更新版本或移动应用位置后，若系统设置中仍显示已开启但此处仍为「未授权」，说明系统缓存了旧版本签名（仅切换开关无法更新）。点上方「重置并重新申请」，或在系统设置里选中「琉璃」点「-」删除后重新添加即可。")
+                Text("• macOS 26 / 27 及更新系统：点击「打开辅助功能设置…」后会跳转至「隐私与安全 → 系统与 App 保护覆盖」。若列表为空，请点击左下角「+」→ 在「最近请求」中选择「琉璃 (Liuli)」→ 依次确认权限说明卡片并输入系统密码，此处即会自动变为「已授权」。\n• macOS 14 / 15：在「隐私与安全性 → 辅助功能」列表中开启「琉璃」开关即可。\n• 若更新版本或移动应用路径后仍显示「未授权」，请点击上方「重置并重新申请」，或在系统设置中选中「琉璃」点「-」移除后重新添加。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

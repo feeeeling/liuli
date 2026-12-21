@@ -78,6 +78,21 @@ enum UISmokeVerifier {
             }
         }
 
+        // 0. Verify Input Translation ('输入翻译') immediately focuses editable source NSTextView for blind typing
+        state.inputTranslate()
+        pump(0.12)
+        guard let inputPanel = controller.windowForTesting,
+              inputPanel.isVisible,
+              let focusedTV = inputPanel.firstResponder as? NSTextView,
+              focusedTV.isEditable
+        else {
+            fputs("FAIL: inputTranslate() did not auto-focus editable source NSTextView\n", stderr)
+            if let savedManualSize { state.panelManualSize = savedManualSize }
+            exit(1)
+        }
+        state.hideIfAllowed(restoreFocus: false)
+        pump(0.22)
+
         // 1. Primary translation flow
         state.mode = .translate
         state.sourceText = "The ephemeral nature of glass reflections makes optical calibration challenging."

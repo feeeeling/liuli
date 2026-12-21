@@ -3,6 +3,9 @@ html, body { background: transparent; overflow: hidden; }
 .native-glass .floating-card { background: var(--glass-tint); }
 .reduced-transparency .floating-card { background: var(--settings); }
 .held-height { height: var(--panel-held-height); }
+.floating-card.conversation-open:not(.held-height):not(.live-resizing) { height: min(504px, var(--panel-max-height, 640px)); }
+.floating-card.conversation-open .card-content { flex: 1 1 auto; }
+.floating-card.conversation-open .result-section { flex: 1 1 auto; }
 .live-resizing { height: 100vh; max-height: none; }
 .card-content { display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow-y: auto; }
 .card-content.fitted { overflow-y: hidden; }
@@ -44,7 +47,9 @@ textarea::placeholder { color: var(--tertiary); }
 #translate { margin-left: auto; width: 20px; height: 20px; }
 .captured-view #translate { display: none; }
 .error, .notice { margin: 0; flex-shrink: 0; }
-.notice.clickable { cursor: pointer; color: var(--accent); }
+.error.clickable, .notice.clickable { cursor: pointer; }
+.notice.clickable { color: var(--accent); }
+.error.clickable { text-decoration: underline; text-underline-offset: 2px; }
 #image-area { display: flex; align-items: center; gap: 8px; padding-top: 6px; }
 #image-preview { max-height: 72px; max-width: 85%; border-radius: 10px; border: 1px solid var(--line); object-fit: contain; }
 .result-section { display: flex; flex-direction: column; min-height: 0; border-top: 1px solid var(--line); padding-top: 12px; gap: 6px; }
@@ -111,7 +116,7 @@ footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px
 .resize-nw, .resize-se { cursor: nwse-resize; }
 .resize-ne { top: 0; right: 0; } .resize-nw { top: 0; left: 0; }
 .resize-sw { bottom: 0; left: 0; }
-.resize-se { bottom: 0; right: 0; border: 0; border-radius: 0; padding: 0; color: var(--tertiary); background: transparent; opacity: .35; }
+.resize-se { bottom: 2px; right: 2px; width: 14px; height: 14px; border: 0; border-radius: 0 0 14px 0; padding: 0; color: var(--tertiary); background: transparent; opacity: .22; }
 .resize-se svg { width: 11px; height: 11px; pointer-events: none; }
 .resize-se:hover:enabled { background: transparent; opacity: 1; }
 @keyframes breathe { 50% { opacity: .25; } }

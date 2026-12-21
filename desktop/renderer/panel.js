@@ -355,16 +355,22 @@ function showVocabPopover(item, anchorEl) {
     pop.append(exBox);
   }
 
+  pop.style.maxHeight = "";
   pop.hidden = false;
   const anchor = anchorEl.getBoundingClientRect();
   const popRect = pop.getBoundingClientRect();
   let left = Math.round(anchor.left);
   left = Math.max(10, Math.min(left, innerWidth - popRect.width - 10));
-  let top = Math.round(anchor.bottom + 6);
-  if (top + popRect.height > innerHeight - 10 && anchor.top - popRect.height - 6 >= 8) {
-    top = Math.round(anchor.top - popRect.height - 6);
+  const spaceBelow = innerHeight - anchor.bottom - 14;
+  const spaceAbove = anchor.top - 14;
+  let top;
+  if (spaceBelow >= popRect.height || spaceBelow >= spaceAbove) {
+    top = Math.round(anchor.bottom + 8);
+    pop.style.maxHeight = `${Math.max(84, Math.floor(innerHeight - top - 8))}px`;
   } else {
-    top = Math.max(8, Math.min(top, Math.max(8, innerHeight - popRect.height - 8)));
+    const maxH = Math.max(84, Math.floor(anchor.top - 16));
+    pop.style.maxHeight = `${maxH}px`;
+    top = Math.max(8, Math.round(anchor.top - Math.min(popRect.height, maxH) - 8));
   }
   pop.style.left = `${left}px`;
   pop.style.top = `${top}px`;
@@ -770,13 +776,22 @@ $("notice").addEventListener("click", () => {
   if (noticeOpenPath) api.openPath(noticeOpenPath).catch(fail);
 });
 
-function message(id, text) {
+$("error").addEventListener("click", () => {
+  if ($("error").classList.contains("clickable")) {
+    api.showSettings("accounts").catch(fail);
+  }
+});
+
+function message(id, text, clickable = false) {
   if (id === "notice") {
     showNotice(text, null);
     return;
   }
   $(id).textContent = text || "";
   $(id).hidden = !text;
+  if (id === "error") {
+    $(id).classList.toggle("clickable", Boolean(text && clickable));
+  }
 }
 
 function fail(error) {
@@ -938,7 +953,7 @@ async function run(action = "task", text, options = {}) {
   message("error", "");
   message("notice", "");
   if (!health.ok) {
-    message("error", "请先在设置 → 账号中登录供应商。");
+    message("error", "请先在「设置 → 账号」中登录供应商（点击前往）", true);
     return;
   }
   const source = $("source").value.trim();
@@ -1364,6 +1379,13 @@ api.onCommand(async (command) => {
     $("result-skeleton").hidden = true;
     syncSourceDisplay();
     message(command.type, command.message);
+    return;
+  }
+  if (command.type === "reading-context") {
+    if (!contextDismissed && !currentReading && command.readingInfo) {
+      currentReading = command.readingInfo;
+      syncContextBadge();
+    }
     return;
   }
   if (command.type === "input") {

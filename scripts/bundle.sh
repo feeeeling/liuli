@@ -1,7 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BIN="$(cat "$ROOT/app/.build/packaging/release-binary")"
+MARKER="$ROOT/app/.build/packaging/release-binary"
+BIN=""
+if [[ -f "$MARKER" ]]; then
+  BIN="$(cat "$MARKER")"
+fi
+if [[ -z "$BIN" || ! -x "$BIN" ]] || [[ -n "$(find "$ROOT/app/Sources" "$ROOT/app/ClipboardCore" "$ROOT/app/ClipboardMac" "$ROOT/app/Package.swift" -newer "$BIN" -print -quit 2>/dev/null)" ]]; then
+  "$ROOT/scripts/build-swift.sh" release
+  BIN="$(cat "$MARKER")"
+fi
 if [[ ! -x "$BIN" ]]; then
   echo "Liuli binary not found. Run: make app" >&2
   exit 1

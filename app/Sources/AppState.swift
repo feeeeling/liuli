@@ -3,12 +3,22 @@ import ClipboardMac
 import Foundation
 import Observation
 
+enum SettingsTab: String, Hashable {
+    case general
+    case shortcuts
+    case models
+    case accounts
+    case privacy
+}
+
 @MainActor
 @Observable
 final class AppState {
     let clipboardHistory = ClipboardHistory()
     let speech = SpeechController()
     let updater = AppUpdater()
+    var settingsTab: SettingsTab = .general
+    var sourceFocusNonce = 0
     var mode: TaskMode = .translate
     var targetLang: TargetLang = .zh
     var panelFontScale: PanelFontScale = .standard
@@ -63,7 +73,7 @@ final class AppState {
     var defaultWikiRoot = ""
 
     var onShowPanel: (() -> Void)?
-    var onHidePanel: (() -> Void)?
+    var onHidePanel: ((Bool) -> Void)?
     var onFollowUpOpen: (() -> Void)?
     var openSettings: (() -> Void)?
     var onHotKeysChanged: (() -> Void)?
@@ -295,14 +305,21 @@ final class AppState {
         captureReadingSnapshot()
         isEditingSource = true
         needsKeyWindow = true
+        sourceFocusNonce &+= 1
         showPanel()
     }
 
     func beginEditingSource() {
         isEditingSource = true
         needsKeyWindow = true
+        sourceFocusNonce &+= 1
         NSApp.activate(ignoringOtherApps: true)
         showPanel()
+    }
+
+    func openSettingsTab(_ tab: SettingsTab) {
+        settingsTab = tab
+        openSettings?()
     }
 
     func silentOCR() {
@@ -387,14 +404,14 @@ final class AppState {
         NSPasteboard.general.setString(sourceText, forType: .string)
     }
 
-    func hideIfAllowed() {
+    func hideIfAllowed(restoreFocus: Bool = true) {
         guard !isPinned, !isSelectingRegion else { return }
         cancelStream()
         resetFollowUp()
         isPanelVisible = false
         needsKeyWindow = false
         isEditingSource = false
-        onHidePanel?()
+        onHidePanel?(restoreFocus)
     }
 
     func showClipboardHistory() {
@@ -790,7 +807,7 @@ final class AppState {
             sourceText = ""
             resultText = ""
             showAccessibilityRecovery = true
-            lastError = "当前应用未获得「辅助功能」权限。若系统设置里已显示开启（通常是更新版本或路径变更导致旧签名残留，仅开关一次不会生效），请点击下方「重置并重新申请」，或在系统设置里选中「琉璃」点「-」删除后重新添加。"
+            lastError = "当前应用未获得「辅助功能」权限。请在系统设置中授权（macOS 26/27+ 位于「隐私与安全 → 系统与 App 保护覆盖」，点击左下角「+ → 最近请求」添加琉璃）；若已开启仍报错，请点下方「重置并重新申请」。"
             showPanel()
         case .passwordField:
             sourceText = ""
@@ -838,7 +855,7 @@ final class AppState {
     private func silentOCRAsync() async {
         guard !isSelectingRegion else { return }
         needsKeyWindow = false
-        hideIfAllowed()
+        hideIfAllowed(restoreFocus: false)
         guard let image = await captureRegion(showErrorPanel: false) else { return }
         var copy = OCRCopy()
         let draft = VisionOCR.recognize(image)
@@ -862,7 +879,7 @@ final class AppState {
     }
 
     private func captureRegion(showErrorPanel: Bool = true) async -> NSImage? {
-        hideIfAllowed()
+        hideIfAllowed(restoreFocus: false)
         isPinned = false
         isSelectingRegion = true
         defer {

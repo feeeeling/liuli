@@ -1,5 +1,6 @@
 const $ = (id) => document.getElementById(id);
 const api = window.liuli;
+$("goto-accounts")?.addEventListener("click", () => setSection("accounts"));
 const shortcutNames = ["input", "clipboard", "screenshot", "ocr", "latex", "silent", "clipboardHistory"];
 let providers = [],
   pendingPrompt,
@@ -169,6 +170,7 @@ async function refreshModels() {
     const health = await api.health();
     $("status").textContent = health.ok ? "已就绪" : "请先到账号页登录";
     $("status").classList.toggle("ready", health.ok);
+    if ($("onboarding-banner")) $("onboarding-banner").hidden = Boolean(health.ok);
     const catalog = await api.models();
     $("model").replaceChildren();
     for (const model of catalog.models) {
@@ -465,7 +467,7 @@ api.onCommand((command) => {
 function renderUpdater(status) {
   if (!status) return;
   latestUpdaterStatus = status;
-  $("update-state").textContent = status.message || `当前版本 v${status.currentVersion || "0.5.1"}`;
+  $("update-state").textContent = status.message || `当前版本 v${status.currentVersion || "0.5.2"}`;
   const working = ["checking", "downloading", "verifying", "ready-to-restart"].includes(status.phase);
   const canInstall = status.phase === "available" || (status.phase === "error" && Boolean(status.hasUpdate));
   $("check-update").disabled = working;

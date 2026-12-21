@@ -1,6 +1,14 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { cropBounds } = require("../capture-bounds.cjs");
+const { formatReading } = require("../selection.cjs");
+test("formatReading excludes Liuli's own windows while formatting external reading context", () => {
+  assert.equal(formatReading({ appName: "Liuli Translation", windowTitle: "琉璃 · 设置" }), undefined);
+  assert.equal(formatReading({ appName: "Liuli", windowTitle: "琉璃 Liuli" }), undefined);
+  const ext = formatReading({ appName: "Notepad", windowTitle: "notes.md - Notepad" });
+  assert.equal(ext.badge, "Notepad · notes.md - Notepad");
+  assert.match(ext.formatted, /应用：Notepad/);
+});
 test("screenshot crop uses actual pixels on a mixed-DPI monitor with negative origin", () => {
   const display = { x: -1920, y: -200, width: 1920, height: 1080 };
   assert.deepEqual(cropBounds({ x: 100, y: 20, width: 400, height: 200 }, display, { width: 2880, height: 1620 }),

@@ -18,6 +18,8 @@ const { randomUUID } = require("node:crypto");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
+const { execFile } = require("node:child_process");
+const { promisify } = require("node:util");
 const { consumeSSE } = require("./stream.cjs");
 const { captureSelection, captureReadingContext } = require("./selection.cjs");
 const { constrain, fromEdge, heightLimit } = require("./panel-bounds.cjs");
@@ -66,6 +68,75 @@ let nativeGlass = false;
 let panelLayoutKey;
 let panelShapeKey;
 let panelMoveTimer;
+let panelTarget;
+let inputContextSeq = 0;
+
+function nativeHwnd(target) {
+  if (!target || target.isDestroyed()) return "";
+  try {
+    const handle = target.getNativeWindowHandle();
+    return handle.length >= 8 ? handle.readBigUInt64LE().toString() : String(handle.readUInt32LE());
+  } catch {
+    return "";
+  }
+}
+
+function findOwnWindowByHwnd(hwnd) {
+  if (!hwnd) return null;
+  for (const candidate of [window, settingsWindow, clipboardUI?.window]) {
+    if (candidate && !candidate.isDestroyed() && nativeHwnd(candidate) === hwnd) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+async function rememberForegroundTarget() {
+  if (process.platform !== "win32" || !clipboardHistory) return undefined;
+  try {
+    const fg = await Promise.race([
+      clipboardHistory.request("foreground"),
+      new Promise((resolve) => setTimeout(() => resolve(undefined), 30)),
+    ]);
+    if (!fg || !/^[0-9]+$/.test(String(fg.hwnd)) || !Number.isInteger(fg.pid) || !fg.pid) {
+      return undefined;
+    }
+    const own = findOwnWindowByHwnd(String(fg.hwnd));
+    panelTarget = { hwnd: String(fg.hwnd), pid: fg.pid, isOwn: Boolean(own || fg.pid === process.pid) };
+    return panelTarget;
+  } catch {
+    return undefined;
+  }
+}
+
+async function hidePanel(restoreFocus = true) {
+  if (!window || window.isDestroyed()) return;
+  const wasVisible = window.isVisible();
+  const target = panelTarget;
+  if (restoreFocus && wasVisible && process.platform === "win32" && target?.hwnd && !quitting) {
+    const own = findOwnWindowByHwnd(target.hwnd);
+    if (own && own !== window) {
+      window.hide();
+      if (own.isVisible()) own.focus();
+      return;
+    }
+    if (!target.isOwn) {
+      const sender = nativeHwnd(window);
+      const helper = app.isPackaged
+        ? path.join(process.resourcesPath, "SelectionCapture.exe")
+        : path.join(__dirname, "native", "bin", "SelectionCapture.exe");
+      try {
+        await promisify(execFile)(helper, ["--restore", target.hwnd, String(target.pid), sender], {
+          windowsHide: true,
+          timeout: 1500,
+          encoding: "utf8",
+          maxBuffer: 4096,
+        });
+      } catch {}
+    }
+  }
+  if (!window.isDestroyed()) window.hide();
+}
 
 function panelLayout(value) {
   const key = JSON.stringify(value);
@@ -260,6 +331,7 @@ async function translateSelection() {
   }
   capturingSelection = true;
   try {
+    await rememberForegroundTarget();
     await clipboardHistory?.request("suspend", true).catch(() => {});
     if (quitting) return { ok: false, error: "已退出。" };
     const captured = await captureSelection({ packaged: app.isPackaged, resourcesPath: process.resourcesPath });
@@ -391,6 +463,27 @@ async function screenshotAction(action) {
     else show({ type: "error", message: error.message });
   } finally { capturingScreen = false; }
 }
+async function openInputPanel() {
+  const wasVisible = Boolean(window && !window.isDestroyed() && window.isVisible());
+  const seq = ++inputContextSeq;
+  const fg = !wasVisible ? await rememberForegroundTarget() : undefined;
+  if (quitting) return;
+  show({ type: "input" });
+  if (!wasVisible && preferences.enableContextAwareness && process.platform === "win32" && fg && !fg.isOwn) {
+    void captureReadingContext({
+      packaged: app.isPackaged,
+      resourcesPath: process.resourcesPath,
+      targetHwnd: fg.hwnd,
+      selfPid: process.pid,
+    }).then((readingInfo) => {
+      if (quitting || seq !== inputContextSeq || !readingInfo) return;
+      if (window && !window.isDestroyed() && window.isVisible()) {
+        send(window, "command", { type: "reading-context", readingInfo });
+      }
+    });
+  }
+}
+
 function invokeAction(action) {
   if (action === "clipboardHistory") {
     if (capturingScreen || capturingSelection || panelGesture) return;
@@ -398,11 +491,7 @@ function invokeAction(action) {
   }
   if (action === "clipboard") return void translateSelection();
   if (action === "input") {
-    if (preferences.enableContextAwareness && process.platform === "win32" && !window?.isVisible()) {
-      return void captureReadingContext({ packaged: app.isPackaged, resourcesPath: process.resourcesPath })
-        .then(readingInfo => { if (!quitting) show({ type: "input", readingInfo }); });
-    }
-    return show({ type: "input" });
+    return void openInputPanel();
   }
   if (["screenshot", "ocr", "latex", "silent"].includes(action)) return void screenshotAction(action);
 }
@@ -640,8 +729,8 @@ function registerIPC() {
   }, ["settings"]);
   handle("preferences", (patch) => queuePreferences(patch), ["settings"]);
   handle("show-settings", (section) => showSettings(section), ["panel", "settings", "clipboard"]);
-  handle("show-panel", () => show({ type: "input" }));
-  handle("hide-panel", () => window.hide(), ["panel"]);
+  handle("show-panel", () => openInputPanel());
+  handle("hide-panel", () => hidePanel(true), ["panel"]);
   handle("close-settings", () => settingsWindow.close(), ["settings"]);
   handle("quit", () => app.quit(), ["settings"]);
   handle("panel-resize-start", (edge, cursor) => {
@@ -849,6 +938,25 @@ function registerIPC() {
   handle("updater-install", () => updater.installUpdate(), ["settings"]);
 }
 
+async function resolveAgentDir() {
+  if (process.env.PI_CODING_AGENT_DIR && process.env.PI_CODING_AGENT_DIR.trim()) {
+    return process.env.PI_CODING_AGENT_DIR.trim();
+  }
+  const target = path.join(os.homedir(), ".liuli", "agent");
+  const legacy = path.join(os.homedir(), ".pi", "agent");
+  await fs.mkdir(target, { recursive: true, mode: 0o700 }).catch(() => {});
+  for (const name of ["auth.json", "models.json", "settings.json"]) {
+    const dst = path.join(target, name);
+    const src = path.join(legacy, name);
+    try {
+      await fs.access(dst);
+    } catch {
+      await fs.copyFile(src, dst).then(() => fs.chmod(dst, 0o600)).catch(() => {});
+    }
+  }
+  return target;
+}
+
 async function startDaemon() {
   let preferred;
   try {
@@ -859,6 +967,7 @@ async function startDaemon() {
       ),
     ).id;
   } catch {}
+  const agentDir = await resolveAgentDir();
   const daemonDir = app.isPackaged
     ? path.join(process.resourcesPath, "daemon")
     : path.join(__dirname, "..", "daemon");
@@ -868,6 +977,7 @@ async function startDaemon() {
     serviceName: "Liuli translation daemon",
     env: {
       ...process.env,
+      PI_CODING_AGENT_DIR: agentDir,
       LIULI_TOKEN: token,
       LIULI_PORT: "0",
       LIULI_DESKTOP_DAEMON: daemonDir,
@@ -1080,7 +1190,7 @@ else {
       tray.setToolTip("琉璃 Liuli · 翻译与 OCR");
       tray.setContextMenu(
         Menu.buildFromTemplate([
-          { label: "输入翻译", click: () => show({ type: "input" }) },
+          { label: "输入翻译", click: () => void openInputPanel() },
           { label: "划词翻译", click: () => void translateSelection() },
           { label: "截图翻译", click: () => invokeAction("screenshot") },
           { label: "截图 OCR", click: () => invokeAction("ocr") },
@@ -1115,6 +1225,9 @@ else {
           message: shortcutWarning,
         });
       await startDaemon();
+      setTimeout(() => {
+        if (!quitting) void clipboardUI?.create().catch(() => {});
+      }, 600).unref?.();
     })
     .catch((error) => {
       dialog.showErrorBox("琉璃启动失败", error.message);

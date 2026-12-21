@@ -7,6 +7,8 @@ final class OverlayPanelController {
     private let state: AppState
     private var panel: OverlayPanel?
     private var hosting: NSHostingView<OverlayRoot>?
+    private var previousApp: NSRunningApplication?
+    private weak var previousWindow: NSWindow?
     private var visibilityToken = 0
     private var lastAutoHeight: CGFloat = 180
 
@@ -15,7 +17,7 @@ final class OverlayPanelController {
     init(state: AppState) {
         self.state = state
         state.onShowPanel = { [weak self] in self?.show() }
-        state.onHidePanel = { [weak self] in self?.hide() }
+        state.onHidePanel = { [weak self] restoreFocus in self?.hide(restoreFocus: restoreFocus) }
         state.onFollowUpOpen = { [weak self] in
             self?.openFollowUpLayout()
         }
@@ -26,12 +28,24 @@ final class OverlayPanelController {
         let panel = ensurePanel()
         let alreadyOpen = panel.isVisible && panel.alphaValue > 0.5
         if !alreadyOpen {
+            let myPID = ProcessInfo.processInfo.processIdentifier
+            if let front = NSWorkspace.shared.frontmostApplication,
+               front.processIdentifier != myPID
+            {
+                previousApp = front
+                previousWindow = nil
+            } else if let key = NSApp.keyWindow, key !== panel {
+                previousWindow = key
+            }
             position(panel)
         }
         panel.allowKey = state.needsKeyWindow
         if state.needsKeyWindow {
             NSApp.activate(ignoringOtherApps: true)
             panel.makeKeyAndOrderFront(nil)
+            if state.isEditingSource {
+                focusSourceEditorIfNeeded(in: panel)
+            }
         }
         if panel.alphaValue < 1 || !panel.isVisible {
             panel.alphaValue = 0
@@ -44,13 +58,54 @@ final class OverlayPanelController {
         } else {
             panel.orderFrontRegardless()
         }
+        if state.needsKeyWindow, state.isEditingSource {
+            DispatchQueue.main.async { [weak self, weak panel] in
+                guard let self, let panel, self.state.isPanelVisible, self.state.isEditingSource else { return }
+                self.focusSourceEditorIfNeeded(in: panel)
+            }
+        }
     }
 
-    func hide() {
+    private func focusSourceEditorIfNeeded(in panel: OverlayPanel) {
+        panel.contentView?.layoutSubtreeIfNeeded()
+        if let tv = panel.firstResponder as? NSTextView, tv.isEditable {
+            return
+        }
+        if let tv = Self.findEditableTextView(in: hosting) {
+            panel.makeFirstResponder(tv)
+        }
+    }
+
+    private static func findEditableTextView(in root: NSView?) -> NSTextView? {
+        guard let root else { return nil }
+        if let tv = root as? NSTextView, tv.isEditable {
+            return tv
+        }
+        for sub in root.subviews {
+            if let found = findEditableTextView(in: sub) {
+                return found
+            }
+        }
+        return nil
+    }
+
+    func hide(restoreFocus: Bool = true) {
         visibilityToken += 1
         let token = visibilityToken
         guard let panel, panel.isVisible else { return }
+        let canRestore = restoreFocus && NSApp.isActive && panel.isKeyWindow
         panel.minSize = NSSize(width: 320, height: 140)
+        if canRestore {
+            panel.alphaValue = 0
+            panel.orderOut(nil)
+            let myPID = ProcessInfo.processInfo.processIdentifier
+            if let app = previousApp, app.processIdentifier != myPID, !app.isTerminated {
+                app.activate(options: [])
+            } else if let win = previousWindow, win.isVisible {
+                win.makeKeyAndOrderFront(nil)
+            }
+            return
+        }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.16
             context.timingFunction = CAMediaTimingFunction(name: .easeIn)
@@ -361,6 +416,7 @@ struct OverlayRoot: View {
 
 struct OverlayView: View {
     @Environment(AppState.self) private var state
+    @FocusState private var sourceFocused: Bool
     @FocusState private var followUpFocused: Bool
     @State private var followUpMiddleHeight: CGFloat = 0
     @State private var activeVocabID: String?
@@ -390,6 +446,8 @@ struct OverlayView: View {
                 }
                 if let error = state.lastError, !error.isEmpty {
                     errorBanner(error)
+                } else if state.daemonConnected, state.models.isEmpty, state.modelName.isEmpty {
+                    modelOnboardingBanner
                 }
                 footer
             }
@@ -515,7 +573,31 @@ struct OverlayView: View {
                     }
                     .controlSize(.small)
                 }
+            } else if state.models.isEmpty && state.modelName.isEmpty {
+                Button("前往「设置 → 账号」登录供应商 →") {
+                    state.isPinned = false
+                    state.hideIfAllowed(restoreFocus: false)
+                    state.openSettingsTab(.accounts)
+                }
+                .buttonStyle(.link)
+                .font(LiuliTheme.captionFont)
             }
+        }
+    }
+
+    private var modelOnboardingBanner: some View {
+        HStack(spacing: 6) {
+            Text("尚未登录模型供应商")
+                .font(LiuliTheme.captionFont)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+            Button("前往「设置 → 账号」→") {
+                state.isPinned = false
+                state.hideIfAllowed(restoreFocus: false)
+                state.openSettingsTab(.accounts)
+            }
+            .buttonStyle(.link)
+            .font(LiuliTheme.captionFont)
         }
     }
 
@@ -632,9 +714,38 @@ struct OverlayView: View {
                         )
                 }
                 .buttonStyle(.plain)
+                .keyboardShortcut(.return, modifiers: .command)
                 .disabled(state.isStreaming || state.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .help("开始翻译")
+                .help("开始翻译 · ⌘↩")
             }
+        }
+    }
+
+    @ViewBuilder
+    private var sourceEditorField: some View {
+        ZStack(alignment: .topLeading) {
+            if state.sourceText.isEmpty {
+                Text("输入或粘贴文字…（⌘↩ 翻译）")
+                    .font(LiuliTheme.bodyFont(scale: state.panelFontScale))
+                    .foregroundStyle(Color.secondary.opacity(0.45))
+                    .padding(.top, 1)
+                    .padding(.leading, 5)
+                    .allowsHitTesting(false)
+            }
+            TextEditor(text: Bindable(state).sourceText)
+                .font(LiuliTheme.bodyFont(scale: state.panelFontScale))
+                .scrollContentBackground(.hidden)
+                .scrollIndicators(.never)
+                .focusEffectDisabled()
+                .focused($sourceFocused)
+                .background(EditorChromeStripper())
+                .frame(minHeight: 48, maxHeight: 96)
+        }
+        .onAppear {
+            sourceFocused = true
+        }
+        .onChange(of: state.sourceFocusNonce) { _, _ in
+            sourceFocused = true
         }
     }
 
@@ -653,13 +764,7 @@ struct OverlayView: View {
                 submitAction: state.isEditingSource ? { state.retry() } : nil
             )
             if state.isEditingSource {
-                TextEditor(text: Bindable(state).sourceText)
-                    .font(LiuliTheme.bodyFont(scale: state.panelFontScale))
-                    .scrollContentBackground(.hidden)
-                    .scrollIndicators(.never)
-                    .focusEffectDisabled()
-                    .background(EditorChromeStripper())
-                    .frame(minHeight: 48, maxHeight: 96)
+                sourceEditorField
             } else if state.isRecognizingLocalOCR && state.sourceText.isEmpty {
                 SkeletonPlaceholderView(lines: 1)
             } else if !state.sourceText.isEmpty {
@@ -685,13 +790,7 @@ struct OverlayView: View {
                 submitAction: state.isEditingSource ? { state.retry() } : nil
             )
             if state.isEditingSource {
-                TextEditor(text: Bindable(state).sourceText)
-                    .font(LiuliTheme.bodyFont(scale: state.panelFontScale))
-                    .scrollContentBackground(.hidden)
-                    .scrollIndicators(.never)
-                    .focusEffectDisabled()
-                    .background(EditorChromeStripper())
-                    .frame(minHeight: 48, maxHeight: 96)
+                sourceEditorField
             } else if !state.sourceText.isEmpty {
                 sourceTextView
             }
@@ -1032,7 +1131,7 @@ struct OverlayView: View {
     private var modelMenu: some View {
         if state.models.isEmpty {
             Button(state.status) {
-                state.openSettings?()
+                state.openSettingsTab(.accounts)
             }
             .buttonStyle(.plain)
             .font(.caption2)
