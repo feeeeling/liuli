@@ -1226,7 +1226,9 @@ else {
         });
       await startDaemon();
       setTimeout(() => {
-        if (!quitting) void clipboardUI?.create().catch(() => {});
+        if (!quitting && clipboardHistory && preferences.clipboardEnabled) {
+          void clipboardUI?.create().catch(() => {});
+        }
       }, 600).unref?.();
     })
     .catch((error) => {
