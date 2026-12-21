@@ -19,9 +19,12 @@ final class AppUpdater {
 
     var phase: Phase = .idle
     var statusMessage: String
+    var onError: ((String) -> Void)?
 
     let currentVersionString: String
     private let repo: String
+    private var autoCheckTask: Task<Void, Never>?
+    private var lastCheckedAt: Date?
 
     init() {
         let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.5.2"
@@ -39,6 +42,24 @@ final class AppUpdater {
         }
     }
 
+    var isInstallingUpdate: Bool {
+        switch phase {
+        case .downloading, .verifying, .installing:
+            return true
+        default:
+            return false
+        }
+    }
+
+    var shortProgressLabel: String {
+        switch phase {
+        case .downloading: "下载中…"
+        case .verifying: "校验中…"
+        case .installing: "重启中…"
+        default: "升级中…"
+        }
+    }
+
     var availableRelease: ReleaseDescriptor? {
         if case .available(let release) = phase {
             return release
@@ -48,10 +69,74 @@ final class AppUpdater {
 
     private var lastDetectedRelease: ReleaseDescriptor?
 
-    func checkForUpdates() async {
+    func startAutomaticChecks() {
+        guard autoCheckTask == nil else { return }
+        autoCheckTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            while !Task.isCancelled {
+                guard let self else { return }
+                await self.checkForUpdates(silent: true)
+                try? await Task.sleep(for: .seconds(7200))
+            }
+        }
+    }
+
+    func checkIfStale(maxAge: TimeInterval = 1800) {
+        guard !isBusy, availableRelease == nil else { return }
+        if let last = lastCheckedAt, Date().timeIntervalSince(last) < maxAge {
+            return
+        }
+        Task { await checkForUpdates(silent: true) }
+    }
+
+    private static func makeProxySession() -> URLSession? {
+        guard let raw = ProxyDiscovery.environment()["HTTPS_PROXY"] ?? ProxyDiscovery.environment()["HTTP_PROXY"],
+              let proxyURL = URL(string: raw),
+              let host = proxyURL.host,
+              let port = proxyURL.port
+        else { return nil }
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.connectionProxyDictionary = [
+            "HTTPEnable": 1,
+            "HTTPProxy": host,
+            "HTTPPort": port,
+            "HTTPSEnable": 1,
+            "HTTPSProxy": host,
+            "HTTPSPort": port,
+        ]
+        return URLSession(configuration: cfg)
+    }
+
+    private func fetchData(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        do {
+            return try await URLSession.shared.data(for: request)
+        } catch {
+            if let proxySession = Self.makeProxySession() {
+                return try await proxySession.data(for: request)
+            }
+            throw error
+        }
+    }
+
+    private func downloadFile(_ request: URLRequest) async throws -> (URL, URLResponse) {
+        do {
+            return try await URLSession.shared.download(for: request)
+        } catch {
+            if let proxySession = Self.makeProxySession() {
+                return try await proxySession.download(for: request)
+            }
+            throw error
+        }
+    }
+
+    func checkForUpdates(silent: Bool = false) async {
         guard !isBusy else { return }
-        phase = .checking
-        statusMessage = "正在检查 GitHub 最新版本…"
+        let previousPhase = phase
+        let previousStatus = statusMessage
+        if !silent {
+            phase = .checking
+            statusMessage = "正在检查 GitHub 最新版本…"
+        }
         do {
             guard let url = URL(string: "https://api.github.com/repos/\(repo)/releases/latest") else {
                 throw UpdateVerificationError.invalidReleasePayload
@@ -61,7 +146,7 @@ final class AppUpdater {
             request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
             request.setValue("Liuli-Updater/\(currentVersionString)", forHTTPHeaderField: "User-Agent")
 
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await fetchData(request)
             if let http = response as? HTTPURLResponse, !(200 ... 299).contains(http.statusCode) {
                 throw NSError(
                     domain: "LiuliUpdater",
@@ -70,6 +155,7 @@ final class AppUpdater {
                 )
             }
             let release = try ReleaseDescriptor.parse(gitHubReleaseData: data)
+            lastCheckedAt = Date()
             let current = SemanticVersion(currentVersionString) ?? SemanticVersion("0.5.2")!
             if release.version > current {
                 lastDetectedRelease = release
@@ -81,8 +167,13 @@ final class AppUpdater {
                 statusMessage = "已是最新版本（v\(currentVersionString)）"
             }
         } catch {
-            phase = .failed(error.localizedDescription)
-            statusMessage = error.localizedDescription
+            if silent {
+                phase = previousPhase
+                statusMessage = previousStatus
+            } else {
+                phase = .failed(error.localizedDescription)
+                statusMessage = error.localizedDescription
+            }
         }
     }
 
@@ -96,12 +187,14 @@ final class AppUpdater {
             let msg = UpdateVerificationError.missingMacAsset.localizedDescription
             phase = .failed(msg)
             statusMessage = msg
+            onError?(msg)
             return
         }
         guard let sumsAsset = release.checksumAsset else {
             let msg = UpdateVerificationError.missingChecksumAsset.localizedDescription
             phase = .failed(msg)
             statusMessage = msg
+            onError?(msg)
             return
         }
 
@@ -110,6 +203,7 @@ final class AppUpdater {
             let msg = "当前为命令行调试运行模式，请前往 GitHub Release 下载正式 .app 安装包。"
             phase = .failed(msg)
             statusMessage = msg
+            onError?(msg)
             return
         }
         let parentDir = targetAppURL.deletingLastPathComponent()
@@ -117,6 +211,7 @@ final class AppUpdater {
             let msg = "当前应用所在目录（\(parentDir.path)）不可写，请先将 琉璃.app 移至「应用程序」目录后再更新。"
             phase = .failed(msg)
             statusMessage = msg
+            onError?(msg)
             return
         }
 
@@ -132,7 +227,7 @@ final class AppUpdater {
             var sumsReq = URLRequest(url: sumsAsset.downloadURL)
             sumsReq.timeoutInterval = 30
             sumsReq.setValue("Liuli-Updater/\(currentVersionString)", forHTTPHeaderField: "User-Agent")
-            let (sumsData, sumsResp) = try await URLSession.shared.data(for: sumsReq)
+            let (sumsData, sumsResp) = try await fetchData(sumsReq)
             if let http = sumsResp as? HTTPURLResponse, !(200 ... 299).contains(http.statusCode) {
                 throw NSError(
                     domain: "LiuliUpdater",
@@ -145,7 +240,7 @@ final class AppUpdater {
             var zipReq = URLRequest(url: zipAsset.downloadURL)
             zipReq.timeoutInterval = 300
             zipReq.setValue("Liuli-Updater/\(currentVersionString)", forHTTPHeaderField: "User-Agent")
-            let (downloadedTempURL, zipResp) = try await URLSession.shared.download(for: zipReq)
+            let (downloadedTempURL, zipResp) = try await downloadFile(zipReq)
             if let http = zipResp as? HTTPURLResponse, !(200 ... 299).contains(http.statusCode) {
                 throw NSError(
                     domain: "LiuliUpdater",
@@ -214,6 +309,7 @@ final class AppUpdater {
             try? FileManager.default.removeItem(at: workDir)
             phase = .failed(error.localizedDescription)
             statusMessage = error.localizedDescription
+            onError?(error.localizedDescription)
         }
     }
 

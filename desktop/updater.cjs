@@ -301,6 +301,9 @@ class DesktopUpdater {
     this.onChange = onChange;
     this.availableRelease = null;
     this.busy = false;
+    this.lastCheckedAt = 0;
+    this._autoTimer = null;
+    this._initialTimer = null;
     this.status = {
       phase: "idle",
       currentVersion,
@@ -322,10 +325,43 @@ class DesktopUpdater {
     return this.getStatus();
   }
 
-  async checkForUpdates() {
+  startAutoCheck({ initialDelayMs = 5000, intervalMs = 2 * 60 * 60 * 1000 } = {}) {
+    if (this._autoTimer || this._initialTimer) return;
+    this._initialTimer = setTimeout(() => {
+      this._initialTimer = null;
+      void this.checkForUpdates({ silent: true });
+    }, initialDelayMs);
+    this._initialTimer.unref?.();
+    this._autoTimer = setInterval(() => {
+      void this.checkForUpdates({ silent: true });
+    }, intervalMs);
+    this._autoTimer.unref?.();
+  }
+
+  stopAutoCheck() {
+    if (this._initialTimer) {
+      clearTimeout(this._initialTimer);
+      this._initialTimer = null;
+    }
+    if (this._autoTimer) {
+      clearInterval(this._autoTimer);
+      this._autoTimer = null;
+    }
+  }
+
+  checkIfStale(maxAgeMs = 30 * 60 * 1000) {
+    if (this.busy || this.availableRelease) return;
+    if (this.lastCheckedAt && Date.now() - this.lastCheckedAt < maxAgeMs) return;
+    void this.checkForUpdates({ silent: true });
+  }
+
+  async checkForUpdates({ silent = false } = {}) {
     if (this.busy) return this.getStatus();
     this.busy = true;
-    this.setStatus({ phase: "checking", message: "正在检查 GitHub 最新版本…", progress: 0 });
+    const prevStatus = { ...this.status };
+    if (!silent) {
+      this.setStatus({ phase: "checking", message: "正在检查 GitHub 最新版本…", progress: 0 });
+    }
     try {
       const response = await this.fetchImpl(
         `https://api.github.com/repos/${this.repo}/releases/latest`,
@@ -342,6 +378,7 @@ class DesktopUpdater {
       }
       const json = await response.json();
       const parsed = selectWindowsAsset(json, this.arch);
+      this.lastCheckedAt = Date.now();
       if (compareVersions(parsed.version, this.currentVersion) <= 0) {
         this.availableRelease = null;
         return this.setStatus({
@@ -363,6 +400,10 @@ class DesktopUpdater {
         progress: 0,
       });
     } catch (error) {
+      if (silent) {
+        this.status = prevStatus;
+        return this.getStatus();
+      }
       return this.setStatus({
         phase: "error",
         message: error instanceof Error ? error.message : String(error),

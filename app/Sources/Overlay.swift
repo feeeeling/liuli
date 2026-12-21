@@ -25,6 +25,7 @@ final class OverlayPanelController {
 
     func show() {
         visibilityToken += 1
+        state.updater.checkIfStale()
         let panel = ensurePanel()
         let alreadyOpen = panel.isVisible && panel.alphaValue > 0.5
         if !alreadyOpen {
@@ -1085,6 +1086,9 @@ struct OverlayView: View {
                     .controlSize(.small)
                     .scaleEffect(0.85)
             }
+            if state.updater.isInstallingUpdate || state.updater.availableRelease != nil {
+                panelUpgradeButton
+            }
             if showsTargetLang {
                 languageMenu
             }
@@ -1095,6 +1099,45 @@ struct OverlayView: View {
         .font(.system(size: 12))
         .controlSize(.small)
         .layoutPriority(2)
+    }
+
+    @ViewBuilder
+    private var panelUpgradeButton: some View {
+        if state.updater.isInstallingUpdate {
+            HStack(spacing: 4) {
+                ProgressView()
+                    .controlSize(.mini)
+                    .scaleEffect(0.68)
+                    .colorScheme(.dark)
+                Text(state.updater.shortProgressLabel)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 7)
+            .frame(height: 18)
+            .background(Capsule(style: .continuous).fill(Color.accentColor.opacity(0.85)))
+            .help(state.updater.statusMessage)
+        } else if let release = state.updater.availableRelease {
+            Button {
+                Task { await state.updater.installUpdate() }
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 10.5, weight: .semibold))
+                    Text("升级 v\(release.version.description)")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 7)
+                .frame(height: 18)
+                .background(Capsule(style: .continuous).fill(Color.accentColor))
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .help("发现新版本 v\(release.version.description)，点击自动下载升级并重启")
+        }
     }
 
     private var resultMaxHeight: CGFloat {

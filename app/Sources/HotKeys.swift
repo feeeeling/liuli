@@ -97,7 +97,9 @@ final class HotKeyManager {
     private var handler: EventHandlerRef?
     private let state: AppState
     private var localMonitor: Any?
+    private var localClickMonitor: Any?
     private var clickMonitor: Any?
+    private var deactivateObserver: NSObjectProtocol?
 
     init(state: AppState) {
         self.state = state
@@ -138,29 +140,48 @@ final class HotKeyManager {
             self.state.hideIfAllowed(restoreFocus: true)
             return nil
         }
-        clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in
+        localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
+            guard let self, self.state.isPanelVisible else { return event }
+            if let win = event.window, !(win is OverlayPanel) {
+                self.state.hideIfAllowed(restoreFocus: false)
+            }
+            return event
+        }
+        clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
             guard let self, self.state.isPanelVisible else { return }
-            if Self.isSystemMenuBarOrInputSwitcherClick(at: NSEvent.mouseLocation) {
+            if Self.isInputMethodMenuClick(at: NSEvent.mouseLocation) {
                 return
             }
             self.state.hideIfAllowed(restoreFocus: false)
         }
+        deactivateObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: NSApp,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self,
+                      self.state.isPanelVisible,
+                      !self.state.isSelectingRegion
+                else { return }
+                if Self.isInputMethodMenuClick(at: NSEvent.mouseLocation) {
+                    return
+                }
+                self.state.hideIfAllowed(restoreFocus: false)
+            }
+        }
     }
 
-    private static let preservedClickOwners: Set<String> = [
+    private static let inputSwitcherOwners: Set<String> = [
         "TextInputMenuAgent",
         "TextInputSwitcher",
-        "SystemUIServer",
-        "ControlCenter",
-        "SCIM",
-        "ChineseIM",
-        "TrackpadIM",
     ]
 
-    private static func isSystemMenuBarOrInputSwitcherClick(at mouse: NSPoint) -> Bool {
+    static func isInputMethodMenuClick(at mouse: NSPoint) -> Bool {
         if let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }),
            screen.frame.maxY > screen.visibleFrame.maxY,
-           mouse.y >= screen.visibleFrame.maxY - 1
+           mouse.y >= screen.visibleFrame.maxY - 1,
+           mouse.x >= screen.frame.midX
         {
             return true
         }
@@ -171,18 +192,21 @@ final class HotKeyManager {
             return false
         }
         for info in list {
-            guard let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
+            let alpha = (info[kCGWindowAlpha as String] as? Double) ?? 1.0
+            guard alpha > 0.05,
+                  let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
                   let rect = CGRect(dictionaryRepresentation: boundsDict),
                   rect.contains(cgPoint)
             else {
                 continue
             }
             let owner = (info[kCGWindowOwnerName as String] as? String) ?? ""
-            let layer = (info[kCGWindowLayer as String] as? Int) ?? 0
-            if preservedClickOwners.contains(owner) || (layer >= Int(CGWindowLevelForKey(.statusWindow)) && owner != "琉璃" && owner != "Liuli") {
+            if inputSwitcherOwners.contains(owner),
+               rect.width >= 40, rect.width <= 440,
+               rect.height >= 24, rect.height <= 640
+            {
                 return true
             }
-            break
         }
         return false
     }

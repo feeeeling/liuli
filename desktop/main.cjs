@@ -236,6 +236,7 @@ const iconPath = app.isPackaged
 
 function show(command) {
   if (!window || window.isDestroyed()) return;
+  if (process.env.PI_OFFLINE !== "1") updater?.checkIfStale();
   if (!window.isVisible()) {
     const cursor = screen.getCursorScreenPoint();
     const area = screen.getDisplayNearestPoint(cursor).workArea;
@@ -933,9 +934,9 @@ function registerIPC() {
     if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
     return result;
   }, ["panel"]);
-  handle("updater-status", () => updater.getStatus(), ["settings"]);
-  handle("updater-check", () => updater.checkForUpdates(), ["settings"]);
-  handle("updater-install", () => updater.installUpdate(), ["settings"]);
+  handle("updater-status", () => updater.getStatus(), ["panel", "settings"]);
+  handle("updater-check", () => updater.checkForUpdates(), ["panel", "settings"]);
+  handle("updater-install", () => updater.installUpdate(), ["panel", "settings"]);
 }
 
 async function resolveAgentDir() {
@@ -1176,7 +1177,7 @@ else {
         isPackaged: app.isPackaged,
         exePath: process.execPath,
         quitApp: () => app.quit(),
-        onChange: (status) => send(settingsWindow, "updater", status),
+        onChange: (status) => broadcast("updater", status),
       });
       module.exports.clipboardHistory = clipboardHistory;
       module.exports.clipboardUI = clipboardUI;
@@ -1225,6 +1226,9 @@ else {
           message: shortcutWarning,
         });
       await startDaemon();
+      if (process.env.PI_OFFLINE !== "1") {
+        updater?.startAutoCheck();
+      }
       setTimeout(() => {
         if (!quitting && clipboardHistory && preferences.clipboardEnabled) {
           void clipboardUI?.create().catch(() => {});
@@ -1241,6 +1245,7 @@ else {
     if (quitting) return;
     quitting = true;
     clearTimeout(panelMoveTimer);
+    updater?.stopAutoCheck();
     windowChrome?.close();
     cancelCapture();
     globalShortcut.unregisterAll();

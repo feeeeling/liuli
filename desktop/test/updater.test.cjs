@@ -224,3 +224,39 @@ test("DesktopUpdater verifies SHA-256, prepares atomic swap on valid update, and
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test("DesktopUpdater silent background auto-check ignores offline failures and surfaces available updates", async () => {
+  const changes = [];
+  let online = false;
+  const updater = new DesktopUpdater({
+    currentVersion: "0.5.2",
+    fetchImpl: async () => {
+      if (!online) throw new Error("network down");
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          tag_name: "v0.6.0",
+          html_url: "https://github.com/feeeeling/liuli/releases/tag/v0.6.0",
+          body: "New update",
+          assets: [
+            { name: "Liuli-windows-x64.zip", browser_download_url: "https://example.com/win.zip", size: 123 },
+            { name: "SHA256SUMS.txt", browser_download_url: "https://example.com/sums.txt", size: 64 },
+          ],
+        }),
+      };
+    },
+    onChange: (s) => changes.push(s),
+  });
+
+  const offlineRes = await updater.checkForUpdates({ silent: true });
+  assert.equal(offlineRes.phase, "idle");
+  assert.equal(offlineRes.hasUpdate, false);
+  assert.equal(changes.length, 0);
+
+  online = true;
+  const onlineRes = await updater.checkForUpdates({ silent: true });
+  assert.equal(onlineRes.phase, "available");
+  assert.equal(onlineRes.hasUpdate, true);
+  assert.equal(onlineRes.latestVersion, "0.6.0");
+});

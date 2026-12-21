@@ -90,6 +90,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         overlay = OverlayPanelController(state: appState)
         clipboardPanel = ClipboardPanelController(state: appState, history: appState.clipboardHistory) { [weak self] in self?.appState.openSettings?() }
         hotKeys = HotKeyManager(state: appState)
+        appState.updater.onError = { [weak appState] msg in
+            appState?.lastError = msg
+        }
+        appState.updater.startAutomaticChecks()
         Task { await appState.clipboardHistory.start() }
         Permissions.requestNotifications()
         appState.refreshPermissions()

@@ -1,4 +1,5 @@
 import AppKit
+import ClipboardCore
 import Foundation
 
 @MainActor
@@ -79,6 +80,11 @@ enum UISmokeVerifier {
         }
 
         // 0. Verify Input Translation ('输入翻译') immediately focuses editable source NSTextView for blind typing
+        //    and outside-click filter never blocks normal screen points.
+        if HotKeyManager.isInputMethodMenuClick(at: NSPoint(x: 400, y: 400)) {
+            fputs("FAIL: isInputMethodMenuClick falsely exempted normal desktop coordinate (400, 400)\n", stderr)
+            exit(1)
+        }
         state.inputTranslate()
         pump(0.12)
         guard let inputPanel = controller.windowForTesting,
@@ -251,6 +257,27 @@ enum UISmokeVerifier {
         pump(0.10)
         recordSample("turn2-done")
         saveSnapshot("05-followup-turn2-scrolled.png")
+
+        // 5. Simulate background auto-update discovering a newer release while panel is open:
+        //    blue upgrade pill appears left of target language with 0.0pt composer drift.
+        let mockReleaseJSON = #"""
+        {
+          "tag_name": "v0.6.0",
+          "html_url": "https://github.com/feeeeling/liuli/releases/tag/v0.6.0",
+          "body": "Auto-update pill verification",
+          "assets": [
+            {"name": "Liuli-macos-arm64.zip", "browser_download_url": "https://example.com/Liuli-macos-arm64.zip", "size": 1024},
+            {"name": "SHA256SUMS.txt", "browser_download_url": "https://example.com/SHA256SUMS.txt", "size": 128}
+          ]
+        }
+        """#.data(using: .utf8)!
+        if let mockRelease = try? ReleaseDescriptor.parse(gitHubReleaseData: mockReleaseJSON) {
+            state.updater.phase = .available(mockRelease)
+            pump(0.08)
+            recordSample("upgrade-pill-appeared")
+            saveSnapshot("06-upgrade-pill-preview.png")
+            state.updater.phase = .idle
+        }
 
         // Restore any saved manual size if present in user defaults
         if let savedManualSize {
