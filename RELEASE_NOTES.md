@@ -4,8 +4,9 @@
 
 ### v0.5.1 修复说明
 
-- **修复 macOS 辅助功能与屏幕录制授权开启后仍提示未授权的问题**：将本机持久化 `Liuli Developer` 代码签名的 Designated Requirement 显式绑定到叶子证书指纹（`certificate leaf = H"<sha1>"`），替代需要系统根证书信任链的默认 `certificate root` 规则，彻底解决 macOS `tccd` 因 `errSecCSReqFailed (-67050)` 拒绝识别已勾选权限的问题，同时无需弹出钥匙串根信任密码框即可跨版本保留授权。
-- **安装器自动清理失效权限签名**：从旧版或异常签名覆盖安装时自动检测并清理失效的旧版 `csreq` 权限记录，并增强打包期 `--deep --strict` Designated Requirement 完整性门禁。
+- **修复 macOS 辅助功能与屏幕录制授权开启后仍提示未授权的问题**：将本机持久化 `Liuli Developer` 代码签名的 Designated Requirement 显式绑定到叶子证书指纹（`certificate leaf = H"<sha1>"`），并自动注册签名钥匙串到当前用户搜索列表，彻底解决 macOS `tccd` 因 `errSecCSReqFailed (-67050)` 拒绝识别已勾选权限的问题，无需弹出根证书信任密码框即可跨版本保留授权。
+- **修复 macOS 翻译卡片「继续追问」输入框上下弹跳问题**：解除 `NSHostingView` 自动尺寸与顶锚点窗口 `setFrame` 的互搏循环，进入追问态时一次性平稳展开并锁定面板与页脚高度，固定消息头部操作栏并限制仅在内容溢出时自动滚底；经本机 WindowServer 120Hz 逐帧实测，流式输出、公式/代码块闭合及连续输入全过程追问框垂直偏移 `0.0 pt`。
+- **安装器与打包门禁增强**：从旧版异常签名覆盖安装时自动清理失效权限记录，并在打包检查中新增 `--deep --strict` Designated Requirement 校验与 `--verify-ui` 真机界面防抖验证。
 
 ### 高频交互与首字提速
 

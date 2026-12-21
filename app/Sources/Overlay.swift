@@ -8,13 +8,16 @@ final class OverlayPanelController {
     private var panel: OverlayPanel?
     private var hosting: NSHostingView<OverlayRoot>?
     private var visibilityToken = 0
+    private var lastAutoHeight: CGFloat = 180
+
+    var windowForTesting: NSPanel? { panel }
 
     init(state: AppState) {
         self.state = state
         state.onShowPanel = { [weak self] in self?.show() }
         state.onHidePanel = { [weak self] in self?.hide() }
         state.onFollowUpOpen = { [weak self] in
-            DispatchQueue.main.async { self?.ensureComposerVisible() }
+            self?.openFollowUpLayout()
         }
     }
 
@@ -76,13 +79,13 @@ final class OverlayPanelController {
         panel.sharingType = .none
         panel.isMovableByWindowBackground = true
         panel.becomesKeyOnlyIfNeeded = true
-        panel.minSize = NSSize(width: 320, height: state.followUpOpen ? 240 : 140)
+        panel.minSize = NSSize(width: 320, height: state.followUpOpen ? 300 : 140)
         panel.maxSize = NSSize(width: 900, height: 900)
 
         state.onPanelResizeReset = { [weak self] in self?.resetToAutoSize() }
 
-        let root = OverlayRoot(state: state) { [weak self] size in
-            self?.applyContentSize(size)
+        let root = OverlayRoot(state: state) { [weak self] metric in
+            self?.applyContentMetric(metric)
         }
         let hosting = NSHostingView(rootView: root)
         hosting.safeAreaRegions = []
@@ -120,7 +123,9 @@ final class OverlayPanelController {
 
     private func updateHostingSizing() {
         guard #available(macOS 13.0, *) else { return }
-        hosting?.sizingOptions = state.panelManualSize == nil ? [.intrinsicContentSize] : []
+        // Never allow NSHostingView to auto-resize the NSPanel from bottom-left;
+        // OverlayPanelController manages top-anchored frame transitions explicitly.
+        hosting?.sizingOptions = []
     }
 
     private func resetToAutoSize() {
@@ -128,6 +133,11 @@ final class OverlayPanelController {
         state.panelManualSize = nil
         state.persist()
         updateHostingSizing()
+        if state.followUpOpen {
+            openFollowUpLayout()
+        } else if lastAutoHeight > 0 {
+            resizePanel(to: lastAutoHeight, growOnly: false)
+        }
     }
 
     private func liveResizeStarted() {
@@ -148,41 +158,36 @@ final class OverlayPanelController {
         updateHostingSizing()
     }
 
-    private func applyContentSize(_ size: CGSize) {
-        guard !state.panelLiveResizing else { return }
-        guard size.width > 0, size.height > 0 else { return }
-        if state.panelManualSize != nil {
-            if state.followUpOpen {
-                resizePanel(to: size.height, growOnly: true)
-            }
-            return
-        }
-        resizePanel(to: size.height, growOnly: false)
+    private func applyContentMetric(_ metric: PanelLayoutMetric) {
+        guard !state.panelLiveResizing, !state.followUpOpen else { return }
+        guard metric.size.width > 0, metric.size.height > 0 else { return }
+        lastAutoHeight = metric.size.height
+        guard state.panelManualSize == nil else { return }
+        // While primary translation streams, only grow downward so skeleton -> line-1 never bounces upward;
+        // once streaming finishes, settle to the exact content height.
+        resizePanel(to: metric.size.height, growOnly: metric.isStreaming)
     }
 
-    private func ensureComposerVisible() {
-        guard state.followUpOpen, let panel else { return }
-        panel.minSize = NSSize(width: 320, height: 240)
-        let needed = max(measuredComposerHeight(), panel.frame.height)
-        resizePanel(to: needed, growOnly: true)
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.state.followUpOpen else { return }
-            self.resizePanel(to: max(self.measuredComposerHeight(), 240), growOnly: true)
+    private func openFollowUpLayout() {
+        guard state.followUpOpen else { return }
+        let panel = ensurePanel()
+        updateHostingSizing()
+        let screen = panel.screen?.visibleFrame
+            ?? NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.visibleFrame, false) }?.visibleFrame
+            ?? NSScreen.main?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
+        let cap = min(LiuliTheme.followUpPanelMaxHeight, screen.height - 24)
+        panel.minSize = NSSize(width: 320, height: min(300, cap))
+        let targetHeight: CGFloat
+        if let manual = state.panelManualSize {
+            targetHeight = min(max(manual.height, 360), cap)
+        } else {
+            let base = max(panel.frame.height, lastAutoHeight)
+            targetHeight = min(max(base + 210, 460), cap)
         }
-    }
-
-    private func measuredComposerHeight() -> CGFloat {
-        guard let hosting else { return 280 }
-        if #available(macOS 13.0, *) {
-            let saved = hosting.sizingOptions
-            hosting.sizingOptions = [.intrinsicContentSize]
-            hosting.invalidateIntrinsicContentSize()
-            let height = hosting.fittingSize.height
-            hosting.sizingOptions = saved
-            return height > 0 ? height : 280
-        }
-        let height = hosting.fittingSize.height
-        return height > 0 ? height : 280
+        // Expand once synchronously when follow-up opens and keep the window frame locked
+        // so the composer box at the bottom never bounces during streaming or typing.
+        resizePanel(to: targetHeight, growOnly: true)
     }
 
     private func resizePanel(to rawHeight: CGFloat, growOnly: Bool) {
@@ -191,26 +196,29 @@ final class OverlayPanelController {
             ?? NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.visibleFrame, false) }?.visibleFrame
             ?? NSScreen.main?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
-        let width = max(panel.frame.width, LiuliTheme.panelWidth)
+        let width = state.panelManualSize != nil
+            ? max(panel.frame.width, 320)
+            : LiuliTheme.panelWidth
         let cap = min(
             state.followUpOpen ? LiuliTheme.followUpPanelMaxHeight : screen.height - 24,
             screen.height - 24
         )
-        var height = min(max(rawHeight, state.followUpOpen ? 240 : 120), cap)
+        let minH: CGFloat = state.followUpOpen ? min(300, cap) : 120
+        var height = min(max(ceil(rawHeight), minH), cap)
         if growOnly {
             height = max(height, min(panel.frame.height, cap))
             height = min(height, cap)
         }
-        panel.minSize = NSSize(width: 320, height: state.followUpOpen ? 240 : 140)
+        panel.minSize = NSSize(width: 320, height: state.followUpOpen ? min(300, cap) : 140)
         var frame = panel.frame
         let top = frame.height > 40 ? frame.maxY : NSEvent.mouseLocation.y + 12
         frame.size = NSSize(width: width, height: height)
         frame.origin.x = min(max(frame.origin.x, screen.minX + 12), screen.maxX - width - 12)
         frame.origin.y = top - height
-        if frame.minY < screen.minY { frame.origin.y = screen.minY }
-        if frame.maxY > screen.maxY { frame.origin.y = screen.maxY - height }
-        if abs(frame.height - panel.frame.height) > 1 || abs(frame.width - panel.frame.width) > 1
-            || abs(frame.origin.x - panel.frame.origin.x) > 1
+        if frame.minY < screen.minY + 12 { frame.origin.y = screen.minY + 12 }
+        if frame.maxY > screen.maxY - 12 { frame.origin.y = screen.maxY - 12 - height }
+        if abs(frame.height - panel.frame.height) > 0.5 || abs(frame.width - panel.frame.width) > 0.5
+            || abs(frame.origin.x - panel.frame.origin.x) > 0.5
         {
             applyingSize = true
             panel.setFrame(frame, display: true)
@@ -229,8 +237,11 @@ final class OverlayPanelController {
                 width: min(max(manual.width, 320), max(320, visible.width - 24)),
                 height: min(max(manual.height, 140), max(140, visible.height - 24))
             )
+        } else if !state.followUpOpen {
+            lastAutoHeight = 160
+            frame.size = NSSize(width: LiuliTheme.panelWidth, height: 160)
         } else if frame.width < 100 {
-            frame.size = NSSize(width: LiuliTheme.panelWidth, height: 180)
+            frame.size = NSSize(width: LiuliTheme.panelWidth, height: 460)
         }
         var origin = NSPoint(x: mouse.x + 18, y: mouse.y - frame.height - 12)
         origin.x = min(max(origin.x, visible.minX + 12), visible.maxX - frame.width - 12)
@@ -299,11 +310,16 @@ final class OverlayPanel: NSPanel {
     }
 }
 
+struct PanelLayoutMetric: Equatable {
+    var size: CGSize = .zero
+    var isStreaming: Bool = false
+}
+
 private struct PanelSizeKey: PreferenceKey {
-    nonisolated(unsafe) static var defaultValue: CGSize = .zero
-    static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
+    nonisolated(unsafe) static var defaultValue = PanelLayoutMetric()
+    static func reduce(value: inout PanelLayoutMetric, nextValue: () -> PanelLayoutMetric) {
         let next = nextValue()
-        if next.width * next.height > value.width * value.height {
+        if next.size.width > 0 && next.size.height > 0 {
             value = next
         }
     }
@@ -311,12 +327,35 @@ private struct PanelSizeKey: PreferenceKey {
 
 struct OverlayRoot: View {
     @Bindable var state: AppState
-    var onSize: (CGSize) -> Void
+    var onMetric: (PanelLayoutMetric) -> Void
+
+    private var fillsWindow: Bool {
+        state.panelManualSize != nil || state.panelLiveResizing || state.followUpOpen
+    }
 
     var body: some View {
-        OverlayView()
-            .environment(state)
-            .onPreferenceChange(PanelSizeKey.self, perform: onSize)
+        Group {
+            if fillsWindow {
+                OverlayView()
+                    .environment(state)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            } else {
+                OverlayView()
+                    .environment(state)
+                    .frame(width: LiuliTheme.panelWidth, alignment: .topLeading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .background(
+                        GeometryReader { geo in
+                            Color.clear.preference(
+                                key: PanelSizeKey.self,
+                                value: PanelLayoutMetric(size: geo.size, isStreaming: state.isStreaming)
+                            )
+                        }
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+        }
+        .onPreferenceChange(PanelSizeKey.self, perform: onMetric)
     }
 }
 
@@ -335,16 +374,17 @@ struct OverlayView: View {
             header
             if state.followUpOpen {
                 followUpMiddle
-                    .frame(maxHeight: .infinity, alignment: .topLeading)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 if let error = state.lastError, !error.isEmpty {
                     errorBanner(error)
                 }
                 followUpComposer
                 footer
-                    .fixedSize(horizontal: false, vertical: true)
-                    .layoutPriority(2)
             } else {
                 translateBody
+                if fillsWindow {
+                    Spacer(minLength: 0)
+                }
                 if showsExpandButton {
                     expandButton
                 }
@@ -352,45 +392,26 @@ struct OverlayView: View {
                     errorBanner(error)
                 }
                 footer
-                    .fixedSize(horizontal: false, vertical: true)
-                    .layoutPriority(2)
             }
         }
         .padding(LiuliTheme.panelPadding)
         .frame(
             minWidth: 320,
-            idealWidth: LiuliTheme.panelWidth,
             maxWidth: fillsWindow ? .infinity : LiuliTheme.panelWidth,
-            minHeight: 140,
-            maxHeight: .infinity,
+            minHeight: fillsWindow ? 140 : nil,
+            maxHeight: fillsWindow ? .infinity : nil,
             alignment: .topLeading
         )
-        .frame(
-            width: fillsWindow ? nil : LiuliTheme.panelWidth,
-            alignment: .topLeading
-        )
-        .fixedSize(horizontal: !fillsWindow, vertical: !fillsWindow)
-        .background(
-            GeometryReader { geo in
-                Color.clear.preference(key: PanelSizeKey.self, value: reportedSize(geo.size))
-            }
-        )
+        .transaction { tx in
+            // Disable implicit layout animations inside the floating panel so streaming lines never spring/bounce.
+            tx.animation = nil
+        }
         .task {
             await state.refreshCatalog()
         }
         .focusable(false)
         .focusEffectDisabled()
         .ignoresSafeArea()
-    }
-
-    private func reportedSize(_ visible: CGSize) -> CGSize {
-        guard state.followUpOpen else { return visible }
-        let chrome: CGFloat = 22 + 44 + 22 + LiuliTheme.panelPadding * 2 + LiuliTheme.sectionSpacing * 4
-        let desired = chrome + followUpMiddleHeight
-        return CGSize(
-            width: LiuliTheme.panelWidth,
-            height: min(max(desired, 240), LiuliTheme.followUpPanelMaxHeight)
-        )
     }
 
     @ViewBuilder
@@ -405,36 +426,59 @@ struct OverlayView: View {
 
     @ViewBuilder
     private var followUpMiddle: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: LiuliTheme.sectionSpacing) {
-                    screenshotBlock
-                    if showsSource {
-                        sourceBlockWithoutInnerScroll
-                        Divider().opacity(0.12)
+        GeometryReader { viewportGeo in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: LiuliTheme.sectionSpacing) {
+                        screenshotBlock
+                        if showsSource {
+                            sourceBlockWithoutInnerScroll
+                            Divider().opacity(0.12)
+                        }
+                        resultBlockWithoutInnerScroll
+                        followUpMessages
+                        Color.clear.frame(height: 1).id("follow-up-tail")
                     }
-                    resultBlockWithoutInnerScroll
-                    followUpMessages
-                    Color.clear.frame(height: 1).id("follow-up-tail")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .background(
+                        GeometryReader { geo in
+                            Color.clear.preference(key: ContentHeightKey.self, value: geo.size.height)
+                        }
+                    )
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .background(
-                    GeometryReader { geo in
-                        Color.clear.preference(key: ContentHeightKey.self, value: geo.size.height)
+                .scrollIndicators(.never)
+                .clipped()
+                .onPreferenceChange(ContentHeightKey.self) { height in
+                    guard abs(height - followUpMiddleHeight) > 0.5 else { return }
+                    let wasOverflowing = followUpMiddleHeight > viewportGeo.size.height + 2
+                    followUpMiddleHeight = height
+                    let nowOverflowing = height > viewportGeo.size.height + 2
+                    if state.streamingFollowUp && nowOverflowing && !wasOverflowing {
+                        scrollToFollowUpTail(proxy)
                     }
-                )
+                }
+                .onChange(of: state.followUpMessages.count) { _, _ in
+                    DispatchQueue.main.async {
+                        guard followUpMiddleHeight > viewportGeo.size.height + 2 else { return }
+                        scrollToFollowUpTail(proxy)
+                    }
+                }
+                .onChange(of: state.followUpMessages.last?.text) { _, _ in
+                    guard state.streamingFollowUp,
+                          followUpMiddleHeight > viewportGeo.size.height + 2
+                    else { return }
+                    scrollToFollowUpTail(proxy)
+                }
             }
-            .scrollIndicators(.never)
-            .scrollBounceBehavior(.basedOnSize)
-            .onPreferenceChange(ContentHeightKey.self) { height in
-                guard abs(height - followUpMiddleHeight) > 1 else { return }
-                followUpMiddleHeight = height
-            }
-            .onChange(of: state.followUpMessages.last?.text) { _, _ in
-                guard state.streamingFollowUp else { return }
-                proxy.scrollTo("follow-up-tail", anchor: .bottom)
-            }
+        }
+    }
+
+    private func scrollToFollowUpTail(_ proxy: ScrollViewProxy) {
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            proxy.scrollTo("follow-up-tail", anchor: .bottom)
         }
     }
 
@@ -656,7 +700,8 @@ struct OverlayView: View {
 
     @ViewBuilder
     private var sourceTextView: some View {
-        if !state.isStreaming,
+        let streamingPrimary = state.isStreaming && !state.streamingFollowUp
+        if !streamingPrimary,
            state.enableDictionaryHighlight,
            !state.vocabItems.isEmpty,
            state.mode == .translate || state.mode == .ocrTranslate
@@ -854,60 +899,26 @@ struct OverlayView: View {
                 let isLast = index == state.followUpMessages.count - 1
                 let streaming = state.streamingFollowUp && isLast && message.role == .assistant
                 if message.role == .user {
-                    Text(message.text)
-                        .font(LiuliTheme.captionFont(scale: state.panelFontScale).weight(.medium))
-                        .foregroundStyle(Color.secondary)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .id(message.id)
-                } else {
-                    VStack(alignment: .leading, spacing: 5) {
-                        if message.text.isEmpty && streaming {
-                            SkeletonPlaceholderView(lines: 2)
-                        } else {
-                            RichMarkdownView(
-                                raw: followUpDisplay(message, isLast: isLast),
-                                scale: state.panelFontScale
-                            )
-                        }
-                        if !streaming, !message.text.isEmpty {
-                            HStack(spacing: 8) {
-                                if !message.wikiRefs.isEmpty {
-                                    WikiRefsBar(refs: message.wikiRefs, onOpen: state.openWikiRef)
-                                }
-                                Spacer(minLength: 4)
-                                let speakTag = "followup:\(message.id)"
-                                let speaking = state.speech.speakingTag == speakTag
-                                CheckmarkIconButton(
-                                    systemName: speaking ? "stop.fill" : "speaker.wave.2",
-                                    help: speaking ? "停止朗读" : "朗读回答",
-                                    active: speaking,
-                                    showCheckOnTap: false
-                                ) {
-                                    state.speech.toggleSpeak(message.text, tag: speakTag)
-                                }
-                                CheckmarkIconButton(
-                                    systemName: "doc.on.doc",
-                                    help: "拷贝回答"
-                                ) {
-                                    NSPasteboard.general.clearContents()
-                                    NSPasteboard.general.setString(message.text, forType: .string)
-                                }
-                                if !state.effectiveDefaultWikiRoot.isEmpty {
-                                    let key = "followup:\(message.id)"
-                                    CheckmarkIconButton(
-                                        systemName: state.capturedWikiKeys.contains(key) ? "checkmark" : "bookmark",
-                                        help: "记入默认 llm-wiki",
-                                        enabled: !state.isCapturingWiki,
-                                        active: state.capturedWikiKeys.contains(key)
-                                    ) {
-                                        state.captureToWiki(content: message.text, feedbackKey: key)
-                                    }
-                                }
-                            }
-                        }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("你")
+                            .font(LiuliTheme.captionFont(scale: state.panelFontScale).weight(.semibold))
+                            .foregroundStyle(Color.secondary.opacity(0.8))
+                        Text(message.text)
+                            .font(LiuliTheme.bodyFont(scale: state.panelFontScale))
+                            .foregroundStyle(Color.secondary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .id(message.id)
+                } else {
+                    FollowUpAssistantRow(
+                        message: message,
+                        label: index == 0 ? "解释" : "回答",
+                        isLast: isLast,
+                        streaming: streaming,
+                        displayRaw: followUpDisplay(message, isLast: isLast),
+                        state: state
+                    )
                     .id(message.id)
                 }
             }
@@ -919,6 +930,7 @@ struct OverlayView: View {
             TextField("继续追问", text: Bindable(state).followUpDraft)
                 .textFieldStyle(.plain)
                 .font(LiuliTheme.bodyFont)
+                .lineLimit(1)
                 .focused($followUpFocused)
                 .onSubmit { state.submitFollowUp() }
                 .disabled(state.isStreaming)
@@ -934,12 +946,11 @@ struct OverlayView: View {
             .help("发送")
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 6)
+        .frame(height: 32)
         .background(
             RoundedRectangle(cornerRadius: LiuliTheme.chipRadius, style: .continuous)
                 .fill(Color.primary.opacity(0.05))
         )
-        .fixedSize(horizontal: false, vertical: true)
         .layoutPriority(2)
         .onAppear {
             followUpFocused = true
@@ -971,16 +982,20 @@ struct OverlayView: View {
         HStack(spacing: 8) {
             Spacer()
             if state.isStreaming {
-                ProgressView().controlSize(.small)
+                ProgressView()
+                    .controlSize(.small)
+                    .scaleEffect(0.85)
             }
             if showsTargetLang {
                 languageMenu
             }
             modelMenu
         }
+        .frame(height: 18)
         .buttonStyle(.borderless)
         .font(.system(size: 12))
         .controlSize(.small)
+        .layoutPriority(2)
     }
 
     private var resultMaxHeight: CGFloat {
@@ -1140,5 +1155,99 @@ private struct IconButton: View {
             }
         }
         .help(help)
+    }
+}
+
+private struct AssistantRowHeightKey: PreferenceKey {
+    nonisolated(unsafe) static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+private struct FollowUpAssistantRow: View {
+    var message: FollowUpMessage
+    var label: String
+    var isLast: Bool
+    var streaming: Bool
+    var displayRaw: String
+    var state: AppState
+
+    @State private var streamPeakHeight: CGFloat = 0
+
+    var body: some View {
+        let ready = !streaming && !message.text.isEmpty
+        let speakTag = "followup:\(message.id)"
+        let speaking = state.speech.speakingTag == speakTag
+        let wikiKey = "followup:\(message.id)"
+
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Text(label)
+                    .font(LiuliTheme.captionFont(scale: state.panelFontScale).weight(.semibold))
+                    .foregroundStyle(Color.secondary)
+                Spacer(minLength: 4)
+                CheckmarkIconButton(
+                    systemName: speaking ? "stop.fill" : "speaker.wave.2",
+                    help: speaking ? "停止朗读" : "朗读\(label)",
+                    enabled: ready,
+                    active: speaking,
+                    showCheckOnTap: false
+                ) {
+                    state.speech.toggleSpeak(message.text, tag: speakTag)
+                }
+                CheckmarkIconButton(
+                    systemName: "doc.on.doc",
+                    help: "拷贝\(label)",
+                    enabled: ready
+                ) {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(message.text, forType: .string)
+                }
+                if !state.effectiveDefaultWikiRoot.isEmpty {
+                    CheckmarkIconButton(
+                        systemName: state.capturedWikiKeys.contains(wikiKey) ? "checkmark" : "bookmark",
+                        help: "记入默认 llm-wiki",
+                        enabled: ready && !state.isCapturingWiki,
+                        active: state.capturedWikiKeys.contains(wikiKey)
+                    ) {
+                        state.captureToWiki(content: message.text, feedbackKey: wikiKey)
+                    }
+                }
+            }
+            .frame(height: 18)
+
+            Group {
+                if message.text.isEmpty && streaming {
+                    SkeletonPlaceholderView(lines: 1)
+                } else {
+                    RichMarkdownView(
+                        raw: displayRaw,
+                        scale: state.panelFontScale
+                    )
+                }
+            }
+            .background(
+                GeometryReader { geo in
+                    Color.clear.preference(key: AssistantRowHeightKey.self, value: geo.size.height)
+                }
+            )
+            .onPreferenceChange(AssistantRowHeightKey.self) { h in
+                if streaming, h > streamPeakHeight {
+                    streamPeakHeight = h
+                }
+            }
+            .onChange(of: streaming) { _, nowStreaming in
+                if !nowStreaming {
+                    streamPeakHeight = 0
+                }
+            }
+            .frame(minHeight: streaming ? streamPeakHeight : 0, alignment: .topLeading)
+
+            if !message.wikiRefs.isEmpty {
+                WikiRefsBar(refs: message.wikiRefs, onOpen: state.openWikiRef)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

@@ -17,6 +17,7 @@ if grep -E 'external _OBJC_CLASS_.*(SCScreenshotConfiguration|SCScreenshotOutput
   exit 1
 fi
 "$binary" --verify-formula
+"$binary" --verify-ui
 if [[ -x "$resources/runtime/node" ]]; then
   LIULI_DAEMON_DIR="$resources/daemon" "$resources/runtime/node" --test daemon/scripts/smoke.test.mjs
 else

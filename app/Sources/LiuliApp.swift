@@ -38,6 +38,11 @@ enum EntryPoint {
             print("SwiftMath formula layout OK")
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--verify-ui" {
+            let outPath = CommandLine.arguments.dropFirst(2).first
+            UISmokeVerifier.run(outputDirectoryPath: outPath)
+            return
+        }
         LiuliApp.main()
     }
 }

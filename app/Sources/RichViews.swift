@@ -26,11 +26,12 @@ struct CheckmarkIconButton: View {
             }
         } label: {
             Image(systemName: checked ? "checkmark" : systemName)
+                .symbolRenderingMode(.monochrome)
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(
                     checked ? Color.green
                         : active ? Color.accentColor
-                        : (enabled ? Color.secondary : Color.secondary.opacity(0.35))
+                        : (enabled ? Color.primary.opacity(0.62) : Color.secondary.opacity(0.32))
                 )
                 .contentTransition(.symbolEffect(.replace))
                 .frame(width: 16, height: 16)
@@ -239,9 +240,26 @@ struct HighlightedTextView: View {
     var state: AppState
     var onSingleClick: (() -> Void)? = nil
 
-    @State private var measuredHeight: CGFloat = 20
+    @State private var measuredHeight: CGFloat = 0
+
+    private static func estimateHeight(text: String, font: NSFont, width: CGFloat) -> CGFloat {
+        let minH = ceil(font.pointSize + 5)
+        guard !text.isEmpty, width > 20 else { return max(18, minH) }
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 3
+        let rect = (text as NSString).boundingRect(
+            with: NSSize(width: width, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font, .paragraphStyle: paragraph]
+        )
+        return max(18, ceil(max(rect.height + 2, minH)))
+    }
 
     var body: some View {
+        let fallbackWidth = LiuliTheme.panelWidth - LiuliTheme.panelPadding * 2
+        let height = measuredHeight > 0
+            ? max(18, measuredHeight)
+            : Self.estimateHeight(text: text, font: font, width: fallbackWidth)
         HighlightedNSTextRepresentable(
             text: text,
             role: role,
@@ -253,7 +271,7 @@ struct HighlightedTextView: View {
             state: state,
             onSingleClick: onSingleClick
         )
-        .frame(maxWidth: .infinity, minHeight: max(18, measuredHeight), maxHeight: max(18, measuredHeight), alignment: .topLeading)
+        .frame(maxWidth: .infinity, minHeight: height, maxHeight: height, alignment: .topLeading)
     }
 }
 
