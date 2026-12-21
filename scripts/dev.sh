@@ -32,17 +32,7 @@ if [[ -e "$DAEMON_LINK" && ! -L "$DAEMON_LINK" ]]; then
 fi
 ln -sfn "$ROOT/daemon" "$DAEMON_LINK"
 
-IDENTITY="$("$ROOT/scripts/ensure-signing-identity.sh")"
-SIGN_KC="${HOME}/.liuli/signing/liuli-signing.keychain-db"
-if [[ "$IDENTITY" == "-" ]]; then
-  codesign --force --sign - --identifier app.liuli.desktop --timestamp=none "$APP" >/dev/null 2>&1 || true
-elif [[ -s "$SIGN_KC" ]] && ! security find-identity -v -p codesigning 2>/dev/null | grep -F "$IDENTITY" >/dev/null; then
-  codesign --force --keychain "$SIGN_KC" --sign "$IDENTITY" --identifier app.liuli.desktop --timestamp=none "$APP" >/dev/null 2>&1 || \
-    codesign --force --sign - --identifier app.liuli.desktop --timestamp=none "$APP" >/dev/null 2>&1 || true
-else
-  codesign --force --sign "$IDENTITY" --identifier app.liuli.desktop --timestamp=none "$APP" >/dev/null 2>&1 || \
-    codesign --force --sign - --identifier app.liuli.desktop --timestamp=none "$APP" >/dev/null 2>&1 || true
-fi
+"$ROOT/scripts/sign-app.sh" "$APP" app.liuli.desktop --dev >/dev/null 2>&1 || true
 
 pkill -f "$APP/Contents/MacOS/Liuli" 2>/dev/null || true
 sleep 0.3

@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Security
 
 public struct SemanticVersion: Comparable, Equatable, Sendable, CustomStringConvertible {
     public let numbers: [Int]
@@ -329,5 +330,292 @@ public enum BundleSwapper {
             }
         }
         return false
+    }
+}
+
+public enum LocalSigningIdentity {
+    public static let certificateName = "Liuli Developer"
+    public static let bundleIdentifier = "app.liuli.desktop"
+
+    public struct SigningTarget: Equatable, Sendable {
+        public let identity: String
+        public let keychainPath: String?
+        public let certificateSHA1: String?
+    }
+
+    public static func ensureSigningTarget(
+        signingDirectory: URL? = nil,
+        ignoreCI: Bool = false
+    ) -> SigningTarget {
+        if !ignoreCI, ProcessInfo.processInfo.environment["CI"] == "true" {
+            return SigningTarget(identity: "-", keychainPath: nil, certificateSHA1: nil)
+        }
+        if signingDirectory == nil,
+           let defaultSHA1 = findIdentitySHA1(named: certificateName, keychainPath: nil, validOnly: true)
+        {
+            return SigningTarget(identity: certificateName, keychainPath: nil, certificateSHA1: defaultSHA1)
+        }
+
+        let fm = FileManager.default
+        let dir = signingDirectory ?? fm.homeDirectoryForCurrentUser.appendingPathComponent(".liuli/signing", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+
+        let keyPath = dir.appendingPathComponent("liuli.key").path
+        let crtPath = dir.appendingPathComponent("liuli.crt").path
+        let p12Path = dir.appendingPathComponent("liuli.p12").path
+        let cnfPath = dir.appendingPathComponent("codesign.cnf").path
+        let pwURL = dir.appendingPathComponent("keychain.pw")
+        let kcPath = dir.appendingPathComponent("liuli-signing.keychain-db").path
+        let openssl = ProcessInfo.processInfo.environment["OPENSSL_BIN"] ?? "/usr/bin/openssl"
+
+        let kcPassword: String
+        if let existing = (try? String(contentsOf: pwURL, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !existing.isEmpty
+        {
+            kcPassword = existing
+        } else {
+            let generated = UUID().uuidString.replacingOccurrences(of: "-", with: "") + UUID().uuidString.prefix(16)
+            kcPassword = String(generated)
+            try? Data(kcPassword.utf8).write(to: pwURL, options: .atomic)
+        }
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: pwURL.path)
+
+        if !nonEmptyFile(atPath: keyPath) {
+            guard runQuiet(executable: openssl, arguments: ["genrsa", "-out", keyPath, "2048"]) == 0 else {
+                return SigningTarget(identity: "-", keychainPath: nil, certificateSHA1: nil)
+            }
+        }
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyPath)
+
+        var needCert = !nonEmptyFile(atPath: crtPath) || !nonEmptyFile(atPath: p12Path)
+        if !needCert && !certHasCodeSigningExtension(openssl: openssl, crtPath: crtPath) {
+            needCert = true
+            try? fm.removeItem(atPath: kcPath)
+        }
+
+        if needCert {
+            let cnf = """
+            [req]
+            distinguished_name = dn
+            x509_extensions = v3_codesign
+            prompt = no
+            [dn]
+            CN = Liuli Developer
+            O = Liuli
+            [v3_codesign]
+            basicConstraints = critical,CA:FALSE
+            keyUsage = critical,digitalSignature
+            extendedKeyUsage = critical,codeSigning
+            """
+            try? Data(cnf.utf8).write(to: URL(fileURLWithPath: cnfPath), options: .atomic)
+            defer { try? fm.removeItem(atPath: cnfPath) }
+
+            guard runQuiet(
+                executable: openssl,
+                arguments: ["req", "-new", "-x509", "-key", keyPath, "-sha256", "-days", "3650", "-out", crtPath, "-config", cnfPath]
+            ) == 0 else {
+                return SigningTarget(identity: "-", keychainPath: nil, certificateSHA1: nil)
+            }
+
+            guard runQuiet(
+                executable: openssl,
+                arguments: [
+                    "pkcs12", "-export", "-out", p12Path,
+                    "-inkey", keyPath, "-in", crtPath,
+                    "-passout", "pass:liuli", "-name", certificateName,
+                ]
+            ) == 0 else {
+                return SigningTarget(identity: "-", keychainPath: nil, certificateSHA1: nil)
+            }
+        }
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyPath)
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: p12Path)
+
+        if !nonEmptyFile(atPath: kcPath) {
+            guard runQuiet(executable: "/usr/bin/security", arguments: ["create-keychain", "-p", kcPassword, kcPath]) == 0 else {
+                return SigningTarget(identity: "-", keychainPath: nil, certificateSHA1: nil)
+            }
+        }
+        _ = runQuiet(executable: "/usr/bin/security", arguments: ["set-keychain-settings", kcPath])
+        guard runQuiet(executable: "/usr/bin/security", arguments: ["unlock-keychain", "-p", kcPassword, kcPath]) == 0 else {
+            return SigningTarget(identity: "-", keychainPath: nil, certificateSHA1: nil)
+        }
+
+        if findIdentitySHA1(named: certificateName, keychainPath: kcPath, validOnly: false) == nil {
+            _ = runQuiet(
+                executable: "/usr/bin/security",
+                arguments: ["import", p12Path, "-k", kcPath, "-P", "liuli", "-T", "/usr/bin/codesign"]
+            )
+            _ = runQuiet(
+                executable: "/usr/bin/security",
+                arguments: ["set-key-partition-list", "-S", "apple-tool:,apple:,codesign:", "-s", "-k", kcPassword, kcPath]
+            )
+        }
+
+        if let kcSHA1 = findIdentitySHA1(named: certificateName, keychainPath: kcPath, validOnly: false)
+            ?? certificateSHA1FromFile(openssl: openssl, crtPath: crtPath)
+        {
+            return SigningTarget(identity: certificateName, keychainPath: kcPath, certificateSHA1: kcSHA1)
+        }
+        return SigningTarget(identity: "-", keychainPath: nil, certificateSHA1: nil)
+    }
+
+    public static func resignBundlePreservingTCC(
+        at appURL: URL,
+        signingDirectory: URL? = nil,
+        ignoreCI: Bool = false
+    ) throws {
+        _ = runQuiet(
+            executable: "/usr/bin/xattr",
+            arguments: ["-dr", "com.apple.quarantine", appURL.path]
+        )
+
+        let bundledNodeURL = appURL.appendingPathComponent("Contents/Resources/runtime/node")
+        if FileManager.default.isExecutableFile(atPath: bundledNodeURL.path),
+           runQuiet(executable: "/usr/bin/codesign", arguments: ["--verify", "--strict", bundledNodeURL.path]) != 0
+        {
+            _ = runQuiet(
+                executable: "/usr/bin/codesign",
+                arguments: ["--force", "--sign", "-", "--timestamp=none", bundledNodeURL.path]
+            )
+        }
+
+        let target = ensureSigningTarget(signingDirectory: signingDirectory, ignoreCI: ignoreCI)
+        var signed = false
+        if target.identity != "-", let sha1 = target.certificateSHA1, sha1.count == 40 {
+            let requirement = "=designated => identifier \"\(bundleIdentifier)\" and certificate leaf = H\"\(sha1)\""
+            var args = ["--force"]
+            if let kc = target.keychainPath {
+                args.append(contentsOf: ["--keychain", kc])
+            }
+            args.append(contentsOf: [
+                "--sign", target.identity,
+                "--identifier", bundleIdentifier,
+                "--requirements", requirement,
+                "--timestamp=none", appURL.path,
+            ])
+            signed = runQuiet(executable: "/usr/bin/codesign", arguments: args) == 0
+                && verifyDesignatedRequirement(at: appURL)
+        }
+        if !signed {
+            guard runQuiet(
+                executable: "/usr/bin/codesign",
+                arguments: [
+                    "--force", "--sign", "-",
+                    "--identifier", bundleIdentifier,
+                    "--timestamp=none", appURL.path,
+                ]
+            ) == 0 else {
+                throw UpdateVerificationError.swapFailed("无法对更新包完成本地代码签名。")
+            }
+        }
+        guard verifyDesignatedRequirement(at: appURL) else {
+            throw UpdateVerificationError.swapFailed("更新包本地签名或 Designated Requirement 校验未通过。")
+        }
+    }
+
+    public static func verifyDesignatedRequirement(at appURL: URL) -> Bool {
+        guard runQuiet(
+            executable: "/usr/bin/codesign",
+            arguments: ["--verify", "--verbose=4", "--deep", "--strict", appURL.path]
+        ) == 0 else {
+            return false
+        }
+        var staticCode: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(appURL as CFURL, [], &staticCode) == errSecSuccess,
+              let code = staticCode
+        else {
+            return false
+        }
+        var requirement: SecRequirement?
+        guard SecCodeCopyDesignatedRequirement(code, [], &requirement) == errSecSuccess,
+              let designatedReq = requirement
+        else {
+            return false
+        }
+        let flags = SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSCheckNestedCode | kSecCSStrictValidate)
+        return SecStaticCodeCheckValidityWithErrors(code, flags, designatedReq, nil) == errSecSuccess
+    }
+
+    private static func nonEmptyFile(atPath path: String) -> Bool {
+        if let size = (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? NSNumber {
+            return size.int64Value > 0
+        }
+        return false
+    }
+
+    private static func certHasCodeSigningExtension(openssl: String, crtPath: String) -> Bool {
+        guard let text = captureStdout(executable: openssl, arguments: ["x509", "-in", crtPath, "-noout", "-text"]) else {
+            return false
+        }
+        return text.contains("Code Signing")
+    }
+
+    private static func certificateSHA1FromFile(openssl: String, crtPath: String) -> String? {
+        guard let text = captureStdout(executable: openssl, arguments: ["x509", "-in", crtPath, "-noout", "-fingerprint", "-sha1"]),
+              let eqIdx = text.firstIndex(of: "=")
+        else {
+            return nil
+        }
+        let hex = text[text.index(after: eqIdx)...]
+            .replacingOccurrences(of: ":", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        return (hex.count == 40 && hex.allSatisfy(\.isHexDigit)) ? hex : nil
+    }
+
+    private static func findIdentitySHA1(named name: String, keychainPath: String?, validOnly: Bool) -> String? {
+        var args = ["find-identity"]
+        if validOnly { args.append("-v") }
+        args.append(contentsOf: ["-p", "codesigning"])
+        if let keychainPath { args.append(keychainPath) }
+        guard let text = captureStdout(executable: "/usr/bin/security", arguments: args) else {
+            return nil
+        }
+        let quoted = "\"\(name)\""
+        for line in text.components(separatedBy: "\n") where line.contains(quoted) {
+            for token in line.split(whereSeparator: \.isWhitespace) {
+                let candidate = token.lowercased()
+                if candidate.count == 40, candidate.allSatisfy(\.isHexDigit) {
+                    return candidate
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func captureStdout(executable: String, arguments: [String]) -> String? {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: executable)
+        proc.arguments = arguments
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+            guard proc.terminationStatus == 0 else { return nil }
+            return String(data: data, encoding: .utf8)
+        } catch {
+            return nil
+        }
+    }
+
+    @discardableResult
+    public static func runQuiet(executable: String, arguments: [String]) -> Int32 {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: executable)
+        proc.arguments = arguments
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            return proc.terminationStatus
+        } catch {
+            return -1
+        }
     }
 }

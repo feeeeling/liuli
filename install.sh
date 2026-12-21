@@ -142,8 +142,23 @@ verify_sha256_manifest() {
   [[ "$actual" == "$expected" ]]
 }
 
+resolve_signing_cert_sha1() {
+  local identity="$1" sign_kc="${HOME}/.liuli/signing/liuli-signing.keychain-db"
+  local sign_crt="${HOME}/.liuli/signing/liuli.crt" openssl_bin="${OPENSSL_BIN:-/usr/bin/openssl}" sha1=""
+  sha1="$(security find-identity -v -p codesigning 2>/dev/null | awk -v name="\"$identity\"" '$0 ~ name && length($2) == 40 { print tolower($2); exit }')"
+  if [[ -z "$sha1" && -s "$sign_kc" ]]; then
+    sha1="$(security find-identity -p codesigning "$sign_kc" 2>/dev/null | awk -v name="\"$identity\"" '$0 ~ name && length($2) == 40 { print tolower($2); exit }')"
+    if [[ -z "$sha1" && -s "$sign_crt" ]]; then
+      sha1="$("$openssl_bin" x509 -in "$sign_crt" -noout -fingerprint -sha1 2>/dev/null | sed 's/.*=//; s/://g' | tr 'A-F' 'a-f')"
+    fi
+  fi
+  if [[ ${#sha1} -eq 40 ]]; then
+    echo "$sha1"
+  fi
+}
+
 install_app() {
-  local app_src="$1" stage candidate had_existing=0 identity
+  local app_src="$1" stage candidate had_existing=0 identity prev_valid_req="" new_req=""
   mkdir -p "$DEST" || return 1
   stage="$(mktemp -d "$DEST/.liuli-upgrade.XXXXXXXX")" || return 1
   candidate="$stage/Liuli.app"
@@ -159,17 +174,28 @@ install_app() {
   xattr -dr com.apple.quarantine "$candidate" 2>/dev/null || true
   if codesign -dv "$candidate" >/dev/null 2>&1; then
     identity="$(ensure_signing_identity)"
-    local sign_kc="${HOME}/.liuli/signing/liuli-signing.keychain-db"
+    local sign_kc="${HOME}/.liuli/signing/liuli-signing.keychain-db" cert_sha1=""
+    local req_args=()
     if [[ "$identity" != "-" ]]; then
+      cert_sha1="$(resolve_signing_cert_sha1 "$identity")"
+      if [[ ${#cert_sha1} -eq 40 ]]; then
+        req_args=(--requirements "=designated => identifier \"app.liuli.desktop\" and certificate leaf = H\"${cert_sha1}\"")
+      fi
       if [[ -s "$sign_kc" ]] && ! security find-identity -v -p codesigning 2>/dev/null | grep -F "$identity" >/dev/null; then
-        codesign --force --keychain "$sign_kc" --sign "$identity" --identifier app.liuli.desktop --timestamp=none "$candidate" >/dev/null 2>&1 || true
+        codesign --force --keychain "$sign_kc" --sign "$identity" --identifier app.liuli.desktop "${req_args[@]}" --timestamp=none "$candidate" >/dev/null 2>&1 || true
       else
-        codesign --force --sign "$identity" --identifier app.liuli.desktop --timestamp=none "$candidate" >/dev/null 2>&1 || true
+        codesign --force --sign "$identity" --identifier app.liuli.desktop "${req_args[@]}" --timestamp=none "$candidate" >/dev/null 2>&1 || true
+      fi
+      if [[ ${#cert_sha1} -eq 40 ]] && ! codesign --verify --verbose=4 --deep --strict "$candidate" >/dev/null 2>&1; then
+        codesign --force --sign - --identifier app.liuli.desktop --timestamp=none "$candidate" >/dev/null 2>&1 || true
       fi
     fi
   fi
   if [[ -e "$DEST/Liuli.app" ]]; then
     had_existing=1
+    if codesign --verify --verbose=4 --deep --strict "$DEST/Liuli.app" >/dev/null 2>&1; then
+      prev_valid_req="$(codesign -d -r- "$DEST/Liuli.app" 2>/dev/null || true)"
+    fi
     osascript -e 'tell application id "app.liuli.desktop" to quit' >/dev/null 2>&1 || true
     sleep 0.3
     if ! mv "$DEST/Liuli.app" "$stage/previous.app"; then
@@ -187,11 +213,13 @@ install_app() {
   fi
   rm -rf "$stage"
   xattr -dr com.apple.quarantine "$DEST/Liuli.app" 2>/dev/null || true
-  if codesign -dv "$DEST/Liuli.app" 2>&1 | grep 'Signature=adhoc' >/dev/null; then
+  new_req="$(codesign -d -r- "$DEST/Liuli.app" 2>/dev/null || true)"
+  if codesign -dv "$DEST/Liuli.app" 2>&1 | grep 'Signature=adhoc' >/dev/null ||
+     { [[ "$had_existing" == "1" ]] && [[ -z "$prev_valid_req" || "$prev_valid_req" != "$new_req" ]]; }; then
     /usr/bin/tccutil reset Accessibility app.liuli.desktop >/dev/null 2>&1 || true
     /usr/bin/tccutil reset ScreenCapture app.liuli.desktop >/dev/null 2>&1 || true
     if [[ "$had_existing" == "1" ]]; then
-      echo "已清除旧版本残留的权限记录，启动后请重新勾选辅助功能与屏幕录制。"
+      echo "已清除旧版本残留或失效的权限签名记录，启动后请重新勾选一次辅助功能与屏幕录制。"
     fi
   fi
   echo "已安装到 $DEST/Liuli.app"

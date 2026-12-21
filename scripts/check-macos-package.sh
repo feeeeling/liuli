@@ -2,7 +2,7 @@
 set -euo pipefail
 app="$1"
 resources="$app/Contents/Resources"
-codesign --verify "$app"
+codesign --verify --verbose=4 --deep --strict "$app"
 [[ -x "$app/Contents/MacOS/Liuli" && -f "$resources/daemon/index.mjs" ]]
 [[ -n "$(find "$resources/SwiftMath_SwiftMath.bundle" -name latinmodern-math.otf -print -quit)" ]]
 binary="$app/Contents/MacOS/Liuli"

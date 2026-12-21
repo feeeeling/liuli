@@ -157,3 +157,64 @@ import Testing
     let siblings = try fm.contentsOfDirectory(atPath: installedURL.deletingLastPathComponent().path)
     #expect(siblings == ["Liuli.app"])
 }
+
+@Test func localSigningIdentityProducesValidDesignatedRequirement() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent("liuli-sign-test-\(UUID().uuidString)")
+    let signDir = root.appendingPathComponent("signing", isDirectory: true)
+    let appURL = root.appendingPathComponent("Liuli.app", isDirectory: true)
+    try fm.createDirectory(at: signDir, withIntermediateDirectories: true)
+    defer {
+        let kcPath = signDir.appendingPathComponent("liuli-signing.keychain-db").path
+        _ = LocalSigningIdentity.runQuiet(executable: "/usr/bin/security", arguments: ["delete-keychain", kcPath])
+        try? fm.removeItem(at: root)
+    }
+
+    let macOS = appURL.appendingPathComponent("Contents/MacOS", isDirectory: true)
+    let runtime = appURL.appendingPathComponent("Contents/Resources/runtime", isDirectory: true)
+    try fm.createDirectory(at: macOS, withIntermediateDirectories: true)
+    try fm.createDirectory(at: runtime, withIntermediateDirectories: true)
+
+    let exeURL = macOS.appendingPathComponent("Liuli")
+    try fm.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: exeURL)
+    try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exeURL.path)
+
+    let nodeURL = runtime.appendingPathComponent("node")
+    try fm.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: nodeURL)
+    try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: nodeURL.path)
+
+    let plist = """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    <plist version="1.0">
+    <dict>
+      <key>CFBundleExecutable</key><string>Liuli</string>
+      <key>CFBundleIdentifier</key><string>app.liuli.desktop</string>
+      <key>CFBundleName</key><string>Liuli</string>
+      <key>CFBundlePackageType</key><string>APPL</string>
+      <key>CFBundleShortVersionString</key><string>0.5.1</string>
+      <key>CFBundleVersion</key><string>15</string>
+    </dict>
+    </plist>
+    """
+    try Data(plist.utf8).write(to: appURL.appendingPathComponent("Contents/Info.plist"))
+
+    let target = LocalSigningIdentity.ensureSigningTarget(signingDirectory: signDir, ignoreCI: true)
+    #expect(target.identity == LocalSigningIdentity.certificateName)
+    #expect(target.certificateSHA1?.count == 40)
+
+    try LocalSigningIdentity.resignBundlePreservingTCC(at: appURL, signingDirectory: signDir, ignoreCI: true)
+    #expect(LocalSigningIdentity.verifyDesignatedRequirement(at: appURL))
+
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+    proc.arguments = ["-d", "-r-", appURL.path]
+    let pipe = Pipe()
+    proc.standardOutput = pipe
+    proc.standardError = pipe
+    try proc.run()
+    let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+    proc.waitUntilExit()
+    #expect(proc.terminationStatus == 0)
+    #expect(out.contains("certificate leaf = H\"\(target.certificateSHA1!)\""))
+}

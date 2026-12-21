@@ -62,7 +62,9 @@ install_app "$candidate"
       echo "Authority=Liuli Developer"
       return 0
     fi
-    signed_args="$*"
+    if [[ "$1" == "--force" ]]; then
+      signed_args="$*"
+    fi
     return 0
   }
   install_app "$candidate"
@@ -83,6 +85,34 @@ install_app "$candidate"
   [[ "$key_hash_before" == "$key_hash_after" ]]
   [[ "$(stat -f '%Lp' "$HOME/.liuli/signing/liuli.key")" == "600" ]]
   [[ "$(stat -f '%Lp' "$HOME/.liuli/signing/liuli.p12")" == "600" ]]
+  unset -f codesign
+  real_app="$root/real-src.app"
+  real_dest="$root/RealApplications"
+  mkdir -p "$real_app/Contents/MacOS" "$real_app/Contents/Resources/daemon" \
+    "$real_app/Contents/Resources/SwiftMath_SwiftMath.bundle/Contents/Resources/mathFonts.bundle"
+  cp /usr/bin/true "$real_app/Contents/MacOS/Liuli"
+  chmod 755 "$real_app/Contents/MacOS/Liuli"
+  cat > "$real_app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key><string>Liuli</string>
+  <key>CFBundleIdentifier</key><string>app.liuli.desktop</string>
+  <key>CFBundleName</key><string>Liuli</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>0.5.1</string>
+  <key>CFBundleVersion</key><string>15</string>
+</dict>
+</plist>
+PLIST
+  echo "export default 1;" > "$real_app/Contents/Resources/daemon/index.mjs"
+  echo "font" > "$real_app/Contents/Resources/SwiftMath_SwiftMath.bundle/Contents/Resources/mathFonts.bundle/latinmodern-math.otf"
+  /usr/bin/codesign --force --sign - --identifier app.liuli.desktop --timestamp=none "$real_app" >/dev/null 2>&1
+  tccutil() { :; }
+  DEST="$real_dest" install_app "$real_app"
+  /usr/bin/codesign --verify --verbose=4 --deep --strict "$real_dest/Liuli.app" >/dev/null 2>&1
+  /usr/bin/codesign -d -r- "$real_dest/Liuli.app" 2>&1 | grep -q 'certificate leaf = H"'
   security delete-keychain "$HOME/.liuli/signing/liuli-signing.keychain-db" >/dev/null 2>&1 || true
 )
 download_release() { return 2; }

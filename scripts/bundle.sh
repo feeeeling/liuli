@@ -42,15 +42,5 @@ if [[ -x "$ROOT/runtime/node" ]]; then
   fi
 fi
 
-IDENTITY="$("$ROOT/scripts/ensure-signing-identity.sh")"
-SIGN_KC="${HOME}/.liuli/signing/liuli-signing.keychain-db"
-if [[ "$IDENTITY" == "-" ]]; then
-  codesign --force --sign - --identifier app.liuli.desktop --timestamp=none "$APP"
-elif [[ -s "$SIGN_KC" ]] && ! security find-identity -v -p codesigning 2>/dev/null | grep -F "$IDENTITY" >/dev/null; then
-  codesign --force --keychain "$SIGN_KC" --sign "$IDENTITY" --identifier app.liuli.desktop --timestamp=none "$APP" >/dev/null 2>&1 || \
-    codesign --force --sign - --identifier app.liuli.desktop --timestamp=none "$APP"
-else
-  codesign --force --sign "$IDENTITY" --identifier app.liuli.desktop --timestamp=none "$APP" >/dev/null 2>&1 || \
-    codesign --force --sign - --identifier app.liuli.desktop --timestamp=none "$APP"
-fi
+"$ROOT/scripts/sign-app.sh" "$APP" app.liuli.desktop
 echo "Built $APP"
