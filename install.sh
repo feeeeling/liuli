@@ -175,17 +175,18 @@ install_app() {
   if codesign -dv "$candidate" >/dev/null 2>&1; then
     identity="$(ensure_signing_identity)"
     local sign_kc="${HOME}/.liuli/signing/liuli-signing.keychain-db" cert_sha1=""
-    local req_args=()
     if [[ "$identity" != "-" ]]; then
       cert_sha1="$(resolve_signing_cert_sha1 "$identity")"
-      if [[ ${#cert_sha1} -eq 40 ]]; then
-        req_args=(--requirements "=designated => identifier \"app.liuli.desktop\" and certificate leaf = H\"${cert_sha1}\"")
-      fi
+      local sign_cmd=(codesign --force)
       if [[ -s "$sign_kc" ]] && ! security find-identity -v -p codesigning 2>/dev/null | grep -F "$identity" >/dev/null; then
-        codesign --force --keychain "$sign_kc" --sign "$identity" --identifier app.liuli.desktop "${req_args[@]}" --timestamp=none "$candidate" >/dev/null 2>&1 || true
-      else
-        codesign --force --sign "$identity" --identifier app.liuli.desktop "${req_args[@]}" --timestamp=none "$candidate" >/dev/null 2>&1 || true
+        sign_cmd+=(--keychain "$sign_kc")
       fi
+      sign_cmd+=(--sign "$identity" --identifier app.liuli.desktop)
+      if [[ ${#cert_sha1} -eq 40 ]]; then
+        sign_cmd+=(--requirements "=designated => identifier \"app.liuli.desktop\" and certificate leaf = H\"${cert_sha1}\"")
+      fi
+      sign_cmd+=(--timestamp=none "$candidate")
+      "${sign_cmd[@]}" >/dev/null 2>&1 || true
       if [[ ${#cert_sha1} -eq 40 ]] && ! codesign --verify --verbose=4 --deep --strict "$candidate" >/dev/null 2>&1; then
         codesign --force --sign - --identifier app.liuli.desktop --timestamp=none "$candidate" >/dev/null 2>&1 || true
       fi

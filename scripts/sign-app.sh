@@ -35,17 +35,18 @@ if [[ ${#CERT_SHA1} -ne 40 ]]; then
 fi
 
 REQ="=designated => identifier \"${BUNDLE_ID}\" and certificate leaf = H\"${CERT_SHA1}\""
-KC_ARGS=()
+SIGN_CMD=(codesign --force)
 if [[ "$USE_KC" == "1" ]]; then
-  KC_ARGS=(--keychain "$SIGN_KC")
+  SIGN_CMD+=(--keychain "$SIGN_KC")
 fi
+SIGN_CMD+=(--sign "$IDENTITY" --identifier "$BUNDLE_ID" --requirements "$REQ" --timestamp=none "$APP")
 
 VERIFY_ARGS=(--verify --verbose=4 --deep --strict)
 if [[ "$MODE" == "--dev" ]]; then
   VERIFY_ARGS=(--verify --verbose=4)
 fi
 
-if ! codesign --force "${KC_ARGS[@]}" --sign "$IDENTITY" --identifier "$BUNDLE_ID" --requirements "$REQ" --timestamp=none "$APP" >/dev/null 2>&1 ||
+if ! "${SIGN_CMD[@]}" >/dev/null 2>&1 ||
    ! codesign "${VERIFY_ARGS[@]}" "$APP" >/dev/null 2>&1; then
   sign_adhoc
 fi
