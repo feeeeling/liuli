@@ -71,8 +71,23 @@ install_app "$candidate"
   [[ "$signed_args" == *"--sign Liuli Developer --identifier app.liuli.desktop"* ]]
 )
 (
+  restore_cmd=(security list-keychains -d user -s)
+  while IFS= read -r kc_line; do
+    kc_entry="$(sed -E 's/^[[:space:]]*"(.*)"[[:space:]]*$/\1/' <<<"$kc_line")"
+    [[ -n "$kc_entry" ]] && restore_cmd+=("$kc_entry")
+  done < <(security list-keychains -d user 2>/dev/null || true)
+  cleanup_test_keychain() {
+    security delete-keychain "$HOME/.liuli/signing/liuli-signing.keychain-db" >/dev/null 2>&1 || true
+    if [[ ${#restore_cmd[@]} -gt 5 ]]; then
+      "${restore_cmd[@]}" >/dev/null 2>&1 || true
+    fi
+  }
+  trap cleanup_test_keychain EXIT
+
   HOME="$root/fake-home"
+  export HOME
   CI=""
+  export CI
   mkdir -p "$HOME"
   id_first="$(ensure_signing_identity)"
   [[ "$id_first" == "Liuli Developer" ]]
@@ -90,7 +105,7 @@ install_app "$candidate"
   real_dest="$root/RealApplications"
   mkdir -p "$real_app/Contents/MacOS" "$real_app/Contents/Resources/daemon" \
     "$real_app/Contents/Resources/SwiftMath_SwiftMath.bundle/Contents/Resources/mathFonts.bundle"
-  cp /usr/bin/true "$real_app/Contents/MacOS/Liuli"
+  printf 'int main(void) { return 0; }\n' | /usr/bin/clang -x c - -o "$real_app/Contents/MacOS/Liuli"
   chmod 755 "$real_app/Contents/MacOS/Liuli"
   cat > "$real_app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -108,12 +123,11 @@ install_app "$candidate"
 PLIST
   echo "export default 1;" > "$real_app/Contents/Resources/daemon/index.mjs"
   echo "font" > "$real_app/Contents/Resources/SwiftMath_SwiftMath.bundle/Contents/Resources/mathFonts.bundle/latinmodern-math.otf"
-  /usr/bin/codesign --force --sign - --identifier app.liuli.desktop --timestamp=none "$real_app" >/dev/null 2>&1
+  /usr/bin/codesign --force --sign - --identifier app.liuli.desktop --timestamp=none "$real_app"
   tccutil() { :; }
   DEST="$real_dest" install_app "$real_app"
-  /usr/bin/codesign --verify --verbose=4 --deep --strict "$real_dest/Liuli.app" >/dev/null 2>&1
+  /usr/bin/codesign --verify --verbose=4 --deep --strict "$real_dest/Liuli.app"
   /usr/bin/codesign -d -r- "$real_dest/Liuli.app" 2>&1 | grep -q 'certificate leaf = H"'
-  security delete-keychain "$HOME/.liuli/signing/liuli-signing.keychain-db" >/dev/null 2>&1 || true
 )
 download_release() { return 2; }
 build_from_source() { exit 9; }

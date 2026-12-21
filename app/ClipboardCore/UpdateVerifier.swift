@@ -441,6 +441,7 @@ public enum LocalSigningIdentity {
         guard runQuiet(executable: "/usr/bin/security", arguments: ["unlock-keychain", "-p", kcPassword, kcPath]) == 0 else {
             return SigningTarget(identity: "-", keychainPath: nil, certificateSHA1: nil)
         }
+        registerKeychainInUserSearchList(kcPath)
 
         if findIdentitySHA1(named: certificateName, keychainPath: kcPath, validOnly: false) == nil {
             _ = runQuiet(
@@ -536,6 +537,36 @@ public enum LocalSigningIdentity {
         }
         let flags = SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSCheckNestedCode | kSecCSStrictValidate)
         return SecStaticCodeCheckValidityWithErrors(code, flags, designatedReq, nil) == errSecSuccess
+    }
+
+    public static func currentUserKeychainSearchList() -> [String] {
+        guard let out = captureStdout(executable: "/usr/bin/security", arguments: ["list-keychains", "-d", "user"]) else {
+            return []
+        }
+        return out
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .compactMap { line -> String? in
+                guard !line.isEmpty else { return nil }
+                if line.hasPrefix("\""), line.hasSuffix("\""), line.count >= 2 {
+                    return String(line.dropFirst().dropLast())
+                }
+                return line
+            }
+    }
+
+    public static func setUserKeychainSearchList(_ paths: [String]) {
+        guard !paths.isEmpty else { return }
+        _ = runQuiet(executable: "/usr/bin/security", arguments: ["list-keychains", "-d", "user", "-s"] + paths)
+    }
+
+    private static func registerKeychainInUserSearchList(_ kcPath: String) {
+        let canonical = URL(fileURLWithPath: kcPath).resolvingSymlinksInPath().path
+        var current = currentUserKeychainSearchList()
+        if !current.contains(kcPath) && !current.contains(canonical) {
+            current.append(canonical)
+            setUserKeychainSearchList(current)
+        }
     }
 
     private static func nonEmptyFile(atPath path: String) -> Bool {

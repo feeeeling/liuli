@@ -160,6 +160,7 @@ import Testing
 
 @Test func localSigningIdentityProducesValidDesignatedRequirement() throws {
     let fm = FileManager.default
+    let originalKeychains = LocalSigningIdentity.currentUserKeychainSearchList()
     let root = fm.temporaryDirectory.appendingPathComponent("liuli-sign-test-\(UUID().uuidString)")
     let signDir = root.appendingPathComponent("signing", isDirectory: true)
     let appURL = root.appendingPathComponent("Liuli.app", isDirectory: true)
@@ -167,6 +168,9 @@ import Testing
     defer {
         let kcPath = signDir.appendingPathComponent("liuli-signing.keychain-db").path
         _ = LocalSigningIdentity.runQuiet(executable: "/usr/bin/security", arguments: ["delete-keychain", kcPath])
+        if !originalKeychains.isEmpty {
+            LocalSigningIdentity.setUserKeychainSearchList(originalKeychains)
+        }
         try? fm.removeItem(at: root)
     }
 
@@ -175,12 +179,13 @@ import Testing
     try fm.createDirectory(at: macOS, withIntermediateDirectories: true)
     try fm.createDirectory(at: runtime, withIntermediateDirectories: true)
 
+    let cSourceURL = root.appendingPathComponent("stub.c")
+    try Data("int main(void) { return 0; }\n".utf8).write(to: cSourceURL)
     let exeURL = macOS.appendingPathComponent("Liuli")
-    try fm.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: exeURL)
-    try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exeURL.path)
+    #expect(LocalSigningIdentity.runQuiet(executable: "/usr/bin/clang", arguments: [cSourceURL.path, "-o", exeURL.path]) == 0)
 
     let nodeURL = runtime.appendingPathComponent("node")
-    try fm.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: nodeURL)
+    try fm.copyItem(at: exeURL, to: nodeURL)
     try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: nodeURL.path)
 
     let plist = """

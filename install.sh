@@ -111,6 +111,22 @@ EOF
   security set-keychain-settings "$kc" >/dev/null 2>&1 || true
   security unlock-keychain -p "$kc_pass" "$kc" >/dev/null 2>&1 || { echo "-"; return 0; }
 
+  local real_kc kc_line kc_entry kc_found=0
+  real_kc="$(cd "$(dirname "$kc")" && pwd -P)/$(basename "$kc")"
+  local kc_cmd=(security list-keychains -d user -s)
+  while IFS= read -r kc_line; do
+    kc_entry="$(sed -E 's/^[[:space:]]*"(.*)"[[:space:]]*$/\1/' <<<"$kc_line")"
+    [[ -n "$kc_entry" ]] || continue
+    kc_cmd+=("$kc_entry")
+    if [[ "$kc_entry" == "$kc" || "$kc_entry" == "$real_kc" ]]; then
+      kc_found=1
+    fi
+  done < <(security list-keychains -d user 2>/dev/null || true)
+  if [[ "$kc_found" == "0" ]]; then
+    kc_cmd+=("$real_kc")
+    "${kc_cmd[@]}" >/dev/null 2>&1 || true
+  fi
+
   if ! security find-identity -p codesigning "$kc" 2>/dev/null | grep -F "$name" >/dev/null; then
     security import "$p12" -k "$kc" -P liuli -T /usr/bin/codesign >/dev/null 2>&1 || true
     security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kc_pass" "$kc" >/dev/null 2>&1 || true

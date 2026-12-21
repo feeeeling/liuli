@@ -74,6 +74,23 @@ fi
 security set-keychain-settings "$KC" >/dev/null 2>&1 || true
 security unlock-keychain -p "$KC_PASS" "$KC" >/dev/null 2>&1 || { echo "-"; exit 0; }
 
+# macOS 15 codesign --keychain requires the keychain to be present in the user search list.
+REAL_KC="$(cd "$(dirname "$KC")" && pwd -P)/$(basename "$KC")"
+KC_CMD=(security list-keychains -d user -s)
+KC_FOUND=0
+while IFS= read -r kc_line; do
+  kc_entry="$(sed -E 's/^[[:space:]]*"(.*)"[[:space:]]*$/\1/' <<<"$kc_line")"
+  [[ -n "$kc_entry" ]] || continue
+  KC_CMD+=("$kc_entry")
+  if [[ "$kc_entry" == "$KC" || "$kc_entry" == "$REAL_KC" ]]; then
+    KC_FOUND=1
+  fi
+done < <(security list-keychains -d user 2>/dev/null || true)
+if [[ "$KC_FOUND" == "0" ]]; then
+  KC_CMD+=("$REAL_KC")
+  "${KC_CMD[@]}" >/dev/null 2>&1 || true
+fi
+
 if ! security find-identity -p codesigning "$KC" 2>/dev/null | grep -F "$NAME" >/dev/null; then
   security import "$P12" -k "$KC" -P liuli -T /usr/bin/codesign >/dev/null 2>&1 || true
   security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KC" >/dev/null 2>&1 || true
