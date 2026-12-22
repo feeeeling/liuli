@@ -225,6 +225,83 @@ test("DesktopUpdater verifies SHA-256, prepares atomic swap on valid update, and
     assert.equal(quitCalled, true);
     const writtenScript = await fs.readFile(spawnedScript, "utf8");
     assert.match(writtenScript, /Move-Item -LiteralPath \$sourceDir -Destination \$targetDir/);
+
+    // 3. Matching Electron delta package reuses local Liuli.exe/Electron DLLs without downloading full 163MB zip
+    const deltaBytes = Buffer.from("compact-windows-delta-archive", "utf8");
+    const deltaSha = createHash("sha256").update(deltaBytes).digest("hex");
+    let fullZipFetched = false;
+    let deltaZipFetched = false;
+    spawnedScript = null;
+    quitCalled = false;
+
+    const deltaReleasePayload = {
+      tag_name: "v0.6.0",
+      html_url: "https://github.com/feeeeling/liuli/releases/tag/v0.6.0",
+      body: "Fast delta update",
+      assets: [
+        {
+          name: "Liuli-windows-x64.zip",
+          browser_download_url: "https://example.invalid/Liuli-windows-x64.zip",
+          size: zipBytes.length,
+        },
+        {
+          name: "liuli-delta-windows-x64-electron-45.0.0.zip",
+          browser_download_url: "https://example.invalid/liuli-delta-windows-x64-electron-45.0.0.zip",
+          size: deltaBytes.length,
+        },
+        {
+          name: "SHA256SUMS.txt",
+          browser_download_url: "https://example.invalid/SHA256SUMS.txt",
+          size: 256,
+        },
+      ],
+    };
+
+    const deltaUpdater = new DesktopUpdater({
+      currentVersion: "0.5.5",
+      arch: "x64",
+      electronVersion: "45.0.0",
+      isPackaged: true,
+      exePath,
+      pid: 23456,
+      fetchImpl: async (url) => {
+        if (url.endsWith("/releases/latest")) {
+          return new Response(JSON.stringify(deltaReleasePayload), { status: 200 });
+        }
+        if (url.endsWith("/SHA256SUMS.txt")) {
+          return new Response(
+            `${validSha}  Liuli-windows-x64.zip\n${deltaSha}  liuli-delta-windows-x64-electron-45.0.0.zip\n`,
+            { status: 200 },
+          );
+        }
+        if (url.includes("liuli-delta-windows-x64-electron-45.0.0.zip")) {
+          deltaZipFetched = true;
+          return new Response(deltaBytes, { status: 200 });
+        }
+        fullZipFetched = true;
+        return new Response(zipBytes, { status: 200 });
+      },
+      extractZip: async (_zipPath, destDir) => {
+        await fs.mkdir(path.join(destDir, "resources", "daemon", "dist"), { recursive: true });
+        await fs.writeFile(path.join(destDir, "resources", "app.asar"), "delta-asar");
+        await fs.writeFile(
+          path.join(destDir, "resources", "daemon", "dist", "index.mjs"),
+          "export default 'delta';",
+        );
+      },
+      spawnSwap: (s) => {
+        spawnedScript = s;
+      },
+      quitApp: () => {
+        quitCalled = true;
+      },
+    });
+
+    const deltaRes = await deltaUpdater.installUpdate();
+    assert.equal(deltaRes.phase, "ready-to-restart");
+    assert.equal(deltaZipFetched, true, "matching Electron runtime must download lightweight delta zip");
+    assert.equal(fullZipFetched, false, "must skip downloading 163MB full zip when delta succeeds");
+    assert.equal(quitCalled, true);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

@@ -28,7 +28,7 @@ final class AppUpdater {
     private var lastCheckedAt: Date?
 
     init() {
-        let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.5.5"
+        let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.5.6"
         self.currentVersionString = version
         self.repo = ProcessInfo.processInfo.environment["LIULI_REPO"] ?? "feeeeling/liuli"
         self.statusMessage = "当前版本 v\(version)"
@@ -198,7 +198,7 @@ final class AppUpdater {
             }
             let release = try ReleaseDescriptor.parse(gitHubReleaseData: data)
             lastCheckedAt = Date()
-            let current = SemanticVersion(currentVersionString) ?? SemanticVersion("0.5.5")!
+            let current = SemanticVersion(currentVersionString) ?? SemanticVersion("0.5.6")!
             if release.version > current {
                 lastDetectedRelease = release
                 phase = .available(release)
@@ -225,7 +225,16 @@ final class AppUpdater {
             await checkForUpdates()
             return
         }
-        guard let zipAsset = release.macZipAsset else {
+        let targetAppURL = Bundle.main.bundleURL
+        guard targetAppURL.pathExtension == "app" else {
+            let msg = "当前为命令行调试运行模式，请前往 GitHub Release 下载正式 .app 安装包。"
+            phase = .failed(msg)
+            statusMessage = msg
+            onError?(msg)
+            return
+        }
+        let localNodeVersion = LocalNodeRuntime.detectVersion(in: targetAppURL)
+        guard let primaryChoice = release.preferredMacAsset(localNodeVersion: localNodeVersion) else {
             let msg = UpdateVerificationError.missingMacAsset.localizedDescription
             phase = .failed(msg)
             statusMessage = msg
@@ -234,15 +243,6 @@ final class AppUpdater {
         }
         guard let sumsAsset = release.checksumAsset else {
             let msg = UpdateVerificationError.missingChecksumAsset.localizedDescription
-            phase = .failed(msg)
-            statusMessage = msg
-            onError?(msg)
-            return
-        }
-
-        let targetAppURL = Bundle.main.bundleURL
-        guard targetAppURL.pathExtension == "app" else {
-            let msg = "当前为命令行调试运行模式，请前往 GitHub Release 下载正式 .app 安装包。"
             phase = .failed(msg)
             statusMessage = msg
             onError?(msg)
@@ -281,72 +281,34 @@ final class AppUpdater {
             let manifestText = String(data: sumsData, encoding: .utf8) ?? ""
             downloadProgress = max(downloadProgress, 0.04)
 
-            var zipReq = URLRequest(url: zipAsset.downloadURL)
-            zipReq.timeoutInterval = 300
-            zipReq.setValue("Liuli-Updater/\(currentVersionString)", forHTTPHeaderField: "User-Agent")
             let releaseVersionText = release.version.description
-            let (downloadedTempURL, zipResp) = try await downloadFile(
-                zipReq,
-                expectedBytes: zipAsset.size
-            ) { [weak self] fraction in
-                guard let self, self.phase == .downloading else { return }
-                let clamped = min(1.0, max(0.04, fraction))
-                self.downloadProgress = clamped
-                let pct = Int((clamped * 100).rounded())
-                self.statusMessage = "正在下载 v\(releaseVersionText)（\(pct)%）…"
-            }
-            if let http = zipResp as? HTTPURLResponse, !(200 ... 299).contains(http.statusCode) {
-                try? FileManager.default.removeItem(at: downloadedTempURL)
-                throw NSError(
-                    domain: "LiuliUpdater",
-                    code: http.statusCode,
-                    userInfo: [NSLocalizedDescriptionKey: "下载安装包失败（HTTP \(http.statusCode)）"]
+            let extractedAppURL: URL
+            do {
+                extractedAppURL = try await downloadVerifyAndPrepareCandidate(
+                    asset: primaryChoice.asset,
+                    isDelta: primaryChoice.isDelta,
+                    manifestText: manifestText,
+                    stageSubdir: workDir.appendingPathComponent("primary", isDirectory: true),
+                    targetAppURL: targetAppURL,
+                    releaseVersionText: releaseVersionText
                 )
-            }
-
-            let safeName = SHA256Manifest.normalizeAssetName(zipAsset.name)
-            let zipURL = workDir.appendingPathComponent(safeName.isEmpty ? "Liuli-macos.zip" : safeName)
-            try FileManager.default.moveItem(at: downloadedTempURL, to: zipURL)
-
-            downloadProgress = 1.0
-            phase = .verifying
-            statusMessage = "下载完成，正在校验 SHA-256 并重签安装…"
-
-            let extractedAppURL = try await Task.detached(priority: .userInitiated) { () throws -> URL in
-                _ = try SHA256Manifest.verify(
-                    fileURL: zipURL,
-                    assetName: zipAsset.name,
-                    manifestText: manifestText
-                )
-
-                let extractRoot = workDir.appendingPathComponent("extracted", isDirectory: true)
-                try FileManager.default.createDirectory(at: extractRoot, withIntermediateDirectories: true)
-                let unzipCode = LocalSigningIdentity.runQuiet(
-                    executable: "/usr/bin/ditto",
-                    arguments: ["-x", "-k", zipURL.path, extractRoot.path]
-                )
-                guard unzipCode == 0 else {
-                    throw UpdateVerificationError.incompleteAppBundle("解压安装包失败")
-                }
-
-                let preferred = extractRoot.appendingPathComponent("Liuli.app", isDirectory: true)
-                let candidateURL: URL
-                if FileManager.default.fileExists(atPath: preferred.path) {
-                    candidateURL = preferred
-                } else if let found = (try? FileManager.default.contentsOfDirectory(
-                    at: extractRoot,
-                    includingPropertiesForKeys: [.isDirectoryKey],
-                    options: [.skipsHiddenFiles]
-                ))?.first(where: { $0.pathExtension.lowercased() == "app" }) {
-                    candidateURL = found
+            } catch {
+                if primaryChoice.isDelta, let fullAsset = release.macZipAsset, fullAsset.name != primaryChoice.asset.name {
+                    phase = .downloading
+                    downloadProgress = 0.04
+                    statusMessage = "正在下载完整更新包 v\(releaseVersionText)（4%）…"
+                    extractedAppURL = try await downloadVerifyAndPrepareCandidate(
+                        asset: fullAsset,
+                        isDelta: false,
+                        manifestText: manifestText,
+                        stageSubdir: workDir.appendingPathComponent("fallback-full", isDirectory: true),
+                        targetAppURL: targetAppURL,
+                        releaseVersionText: releaseVersionText
+                    )
                 } else {
-                    throw UpdateVerificationError.incompleteAppBundle("未找到 Liuli.app")
+                    throw error
                 }
-
-                try BundleSwapper.validateCandidateBundle(at: candidateURL, requireBundledNode: true)
-                try LocalSigningIdentity.resignBundlePreservingTCC(at: candidateURL)
-                return candidateURL
-            }.value
+            }
 
             phase = .installing
             statusMessage = "校验通过，正在原子替换并重启琉璃…"
@@ -368,6 +330,85 @@ final class AppUpdater {
             statusMessage = error.localizedDescription
             onError?(error.localizedDescription)
         }
+    }
+
+    private func downloadVerifyAndPrepareCandidate(
+        asset: ReleaseAssetDescriptor,
+        isDelta: Bool,
+        manifestText: String,
+        stageSubdir: URL,
+        targetAppURL: URL,
+        releaseVersionText: String
+    ) async throws -> URL {
+        try FileManager.default.createDirectory(at: stageSubdir, withIntermediateDirectories: true)
+        var zipReq = URLRequest(url: asset.downloadURL)
+        zipReq.timeoutInterval = 300
+        zipReq.setValue("Liuli-Updater/\(currentVersionString)", forHTTPHeaderField: "User-Agent")
+        let (downloadedTempURL, zipResp) = try await downloadFile(
+            zipReq,
+            expectedBytes: asset.size
+        ) { [weak self] fraction in
+            guard let self, self.phase == .downloading else { return }
+            let clamped = min(1.0, max(0.04, fraction))
+            self.downloadProgress = clamped
+            let pct = Int((clamped * 100).rounded())
+            self.statusMessage = "正在下载 v\(releaseVersionText)（\(pct)%）…"
+        }
+        if let http = zipResp as? HTTPURLResponse, !(200 ... 299).contains(http.statusCode) {
+            try? FileManager.default.removeItem(at: downloadedTempURL)
+            throw NSError(
+                domain: "LiuliUpdater",
+                code: http.statusCode,
+                userInfo: [NSLocalizedDescriptionKey: "下载安装包失败（HTTP \(http.statusCode)）"]
+            )
+        }
+
+        let safeName = SHA256Manifest.normalizeAssetName(asset.name)
+        let zipURL = stageSubdir.appendingPathComponent(safeName.isEmpty ? "Liuli-macos.zip" : safeName)
+        try FileManager.default.moveItem(at: downloadedTempURL, to: zipURL)
+
+        downloadProgress = 1.0
+        phase = .verifying
+        statusMessage = "下载完成，正在校验 SHA-256 并重签安装…"
+
+        return try await Task.detached(priority: .userInitiated) { () throws -> URL in
+            _ = try SHA256Manifest.verify(
+                fileURL: zipURL,
+                assetName: asset.name,
+                manifestText: manifestText
+            )
+
+            let extractRoot = stageSubdir.appendingPathComponent("extracted", isDirectory: true)
+            try FileManager.default.createDirectory(at: extractRoot, withIntermediateDirectories: true)
+            let unzipCode = LocalSigningIdentity.runQuiet(
+                executable: "/usr/bin/ditto",
+                arguments: ["-x", "-k", zipURL.path, extractRoot.path]
+            )
+            guard unzipCode == 0 else {
+                throw UpdateVerificationError.incompleteAppBundle("解压安装包失败")
+            }
+
+            let preferred = extractRoot.appendingPathComponent("Liuli.app", isDirectory: true)
+            let candidateURL: URL
+            if FileManager.default.fileExists(atPath: preferred.path) {
+                candidateURL = preferred
+            } else if let found = (try? FileManager.default.contentsOfDirectory(
+                at: extractRoot,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            ))?.first(where: { $0.pathExtension.lowercased() == "app" }) {
+                candidateURL = found
+            } else {
+                throw UpdateVerificationError.incompleteAppBundle("未找到 Liuli.app")
+            }
+
+            if isDelta {
+                try BundleSwapper.hydrateBundledRuntimeIfNeeded(into: candidateURL, from: targetAppURL)
+            }
+            try BundleSwapper.validateCandidateBundle(at: candidateURL, requireBundledNode: true)
+            try LocalSigningIdentity.resignBundlePreservingTCC(at: candidateURL)
+            return candidateURL
+        }.value
     }
 
     func openReleasePage() {

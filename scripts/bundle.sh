@@ -30,16 +30,20 @@ if [[ ! -d "$ROOT/daemon/node_modules" ]]; then
   (cd "$ROOT/daemon" && npm install)
 fi
 (cd "$ROOT/daemon" && npm run build)
-cp "$ROOT/daemon/dist/index.mjs" "$APP/Contents/Resources/daemon/index.mjs"
-cp "$ROOT/daemon/package.json" "$APP/Contents/Resources/daemon/package.json"
-rsync -a --delete \
-  --exclude typescript \
-  --exclude tsx \
-  --exclude esbuild \
-  --exclude '@esbuild' \
-  --exclude '@types' \
-  "$ROOT/daemon/node_modules" "$APP/Contents/Resources/daemon/"
-"$ROOT/scripts/prune-daemon-modules.sh" "$APP/Contents/Resources/daemon/node_modules"
+NODE_BIN="$(command -v node || true)"
+if [[ -z "$NODE_BIN" && -x "$ROOT/runtime/node" ]]; then
+  NODE_BIN="$ROOT/runtime/node"
+fi
+ARCH_RAW="$(uname -m)"
+NODE_ARCH="arm64"
+if [[ "$ARCH_RAW" == "x86_64" ]]; then
+  NODE_ARCH="x64"
+fi
+"$NODE_BIN" "$ROOT/scripts/stage-daemon-runtime.mjs" \
+  --dest "$APP/Contents/Resources/daemon" \
+  --platform darwin \
+  --arch "$NODE_ARCH" \
+  --entry index.mjs
 
 if [[ -x "$ROOT/runtime/node" ]]; then
   mkdir -p "$APP/Contents/Resources/runtime"
@@ -48,6 +52,7 @@ if [[ -x "$ROOT/runtime/node" ]]; then
   if strip -x "$APP/Contents/Resources/runtime/node" 2>/dev/null; then
     codesign --force --sign - --timestamp=none "$APP/Contents/Resources/runtime/node"
   fi
+  "$APP/Contents/Resources/runtime/node" -v | tr -d '\r\n' > "$APP/Contents/Resources/runtime/node-version.txt"
 fi
 
 "$ROOT/scripts/sign-app.sh" "$APP" app.liuli.desktop

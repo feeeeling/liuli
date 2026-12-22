@@ -2,9 +2,9 @@ name: macOS client
 on:
   push:
     branches: [main, 'codex/**']
-    paths: ['app/**', 'scripts/*.sh', 'scripts/tests/**', 'install.sh', 'Makefile', '.github/workflows/mac-ci.yml']
+    paths: ['app/**', 'scripts/*.sh', 'scripts/*.mjs', 'scripts/tests/**', 'install.sh', 'Makefile', '.github/workflows/mac-ci.yml']
   pull_request:
-    paths: ['app/**', 'scripts/*.sh', 'scripts/tests/**', 'install.sh', 'Makefile', '.github/workflows/mac-ci.yml']
+    paths: ['app/**', 'scripts/*.sh', 'scripts/*.mjs', 'scripts/tests/**', 'install.sh', 'Makefile', '.github/workflows/mac-ci.yml']
   workflow_dispatch:
 permissions:
   contents: read

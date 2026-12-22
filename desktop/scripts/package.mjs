@@ -1,8 +1,8 @@
 import { packager } from "@electron/packager";
+import { execFileSync } from "node:child_process";
 import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { includeRuntimeFile } from "../runtime-files.cjs";
 import { buildNative } from "./build-native.cjs";
 import { buildRenderer } from "./build-renderer.cjs";
 import { writeIcon } from "./create-icon.cjs";
@@ -21,30 +21,23 @@ if (process.platform !== "win32")
     "Build the Windows package on Windows so native dependencies match.",
   );
 await rm(stage, { recursive: true, force: true });
-await mkdir(path.join(daemon, "dist"), { recursive: true });
+await mkdir(stage, { recursive: true });
 const icon = path.join(stage, "icon.ico");
 writeIcon(path.join(root, "docs", "assets", "icon.png"), icon);
-await cp(
-  path.join(root, "daemon", "dist", "index.mjs"),
-  path.join(daemon, "dist", "index.mjs"),
-);
-await cp(
-  path.join(root, "daemon", "package.json"),
-  path.join(daemon, "package.json"),
-);
-await cp(
-  path.join(root, "daemon", "node_modules"),
-  path.join(daemon, "node_modules"),
-  {
-    recursive: true,
-    filter: (source) => {
-      const rel = path.relative(
-        path.join(root, "daemon", "node_modules"),
-        source,
-      );
-      return includeRuntimeFile(rel, process.arch);
-    },
-  },
+execFileSync(
+  process.execPath,
+  [
+    path.join(root, "scripts", "stage-daemon-runtime.mjs"),
+    "--dest",
+    daemon,
+    "--platform",
+    "win32",
+    "--arch",
+    process.arch,
+    "--entry",
+    path.join("dist", "index.mjs"),
+  ],
+  { stdio: "inherit" },
 );
 const outputs = await packager({
   dir: desktop,

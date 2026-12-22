@@ -2,9 +2,9 @@ name: Windows desktop
 
 on:
   push:
-    paths: ["desktop/**", "daemon/**", "scripts/*windows.ps1", ".github/workflows/desktop-ci.yml"]
+    paths: ["desktop/**", "daemon/**", "scripts/*.mjs", "scripts/*windows.ps1", ".github/workflows/desktop-ci.yml"]
   pull_request:
-    paths: ["desktop/**", "daemon/**", "scripts/*windows.ps1", ".github/workflows/desktop-ci.yml"]
+    paths: ["desktop/**", "daemon/**", "scripts/*.mjs", "scripts/*windows.ps1", ".github/workflows/desktop-ci.yml"]
   workflow_dispatch:
 
 concurrency:

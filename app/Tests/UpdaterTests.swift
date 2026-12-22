@@ -75,6 +75,11 @@ import Testing
           "size": 1024
         },
         {
+          "name": "liuli-delta-macos-arm64-node-v24.14.1.zip",
+          "browser_download_url": "https://example.invalid/liuli-delta-macos-arm64-node-v24.14.1.zip",
+          "size": 512
+        },
+        {
           "name": "Liuli-macos-arm64.zip",
           "browser_download_url": "https://example.invalid/Liuli-macos-arm64.zip",
           "size": 2048
@@ -90,8 +95,63 @@ import Testing
     let release = try ReleaseDescriptor.parse(gitHubReleaseData: Data(json.utf8))
     #expect(release.version == SemanticVersion("0.5.0"))
     #expect(release.macZipAsset?.name == "Liuli-macos-arm64.zip")
+    #expect(release.macDeltaAssets["v24.14.1"]?.name == "liuli-delta-macos-arm64-node-v24.14.1.zip")
+    let matchedDelta = release.preferredMacAsset(localNodeVersion: "v24.14.1")
+    #expect(matchedDelta?.isDelta == true)
+    #expect(matchedDelta?.asset.name == "liuli-delta-macos-arm64-node-v24.14.1.zip")
+    let mismatchedFallback = release.preferredMacAsset(localNodeVersion: "v22.0.0")
+    #expect(mismatchedFallback?.isDelta == false)
+    #expect(mismatchedFallback?.asset.name == "Liuli-macos-arm64.zip")
+    let noNodeFallback = release.preferredMacAsset(localNodeVersion: nil)
+    #expect(noNodeFallback?.isDelta == false)
+    #expect(noNodeFallback?.asset.name == "Liuli-macos-arm64.zip")
     #expect(release.checksumAsset?.name == "SHA256SUMS.txt")
     #expect(release.notesSummary.contains("单次流式双向高亮词典"))
+}
+
+@Test func deltaBundleHydratesVerifiedLocalNodeRuntime() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent("liuli-delta-test-\(UUID().uuidString)")
+    try fm.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+
+    func createApp(at url: URL, withNode: Bool, versionText: String?) throws {
+        let macOS = url.appendingPathComponent("Contents/MacOS")
+        let daemon = url.appendingPathComponent("Contents/Resources/daemon")
+        let runtime = url.appendingPathComponent("Contents/Resources/runtime")
+        let fonts = url.appendingPathComponent("Contents/Resources/SwiftMath_SwiftMath.bundle/Contents/Resources/mathFonts.bundle")
+        for dir in [macOS, daemon, runtime, fonts] {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        let exe = macOS.appendingPathComponent("Liuli")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: exe)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exe.path)
+        if withNode {
+            let node = runtime.appendingPathComponent("node")
+            try Data("#!/bin/sh\necho v24.14.1\n".utf8).write(to: node)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: node.path)
+        }
+        if let versionText {
+            try Data(versionText.utf8).write(to: runtime.appendingPathComponent("node-version.txt"))
+        }
+        try Data("<plist/>".utf8).write(to: url.appendingPathComponent("Contents/Info.plist"))
+        try Data("export default 1;".utf8).write(to: daemon.appendingPathComponent("index.mjs"))
+        try Data("font".utf8).write(to: fonts.appendingPathComponent("latinmodern-math.otf"))
+    }
+
+    let installed = root.appendingPathComponent("Installed.app")
+    try createApp(at: installed, withNode: true, versionText: nil)
+    #expect(LocalNodeRuntime.detectVersion(in: installed) == "v24.14.1")
+
+    let deltaCandidate = root.appendingPathComponent("DeltaCandidate.app")
+    try createApp(at: deltaCandidate, withNode: false, versionText: "v24.14.1")
+    #expect(throws: UpdateVerificationError.self) {
+        try BundleSwapper.validateCandidateBundle(at: deltaCandidate, requireBundledNode: true)
+    }
+
+    try BundleSwapper.hydrateBundledRuntimeIfNeeded(into: deltaCandidate, from: installed)
+    try BundleSwapper.validateCandidateBundle(at: deltaCandidate, requireBundledNode: true)
+    #expect(LocalNodeRuntime.detectVersion(in: deltaCandidate) == "v24.14.1")
 }
 
 @Test func bundleSwapperReplacesAtomicallyAndRollsBackOnFailure() throws {

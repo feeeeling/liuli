@@ -270,11 +270,20 @@ zip_name = ""
 sums_url = ""
 for asset in data.get("assets") or []:
     name = asset.get("name") or ""
-    if name.lower() == "sha256sums.txt":
+    lower = name.lower()
+    if lower == "sha256sums.txt":
         sums_url = asset.get("browser_download_url") or ""
-    elif not zip_url and name.endswith(".zip") and "Liuli" in name and "windows" not in name.lower():
+    elif lower == "liuli-macos-arm64.zip":
         zip_url = asset.get("browser_download_url") or ""
         zip_name = name
+if not zip_url:
+    for asset in data.get("assets") or []:
+        name = asset.get("name") or ""
+        lower = name.lower()
+        if lower.endswith(".zip") and "liuli" in lower and "windows" not in lower and "delta" not in lower:
+            zip_url = asset.get("browser_download_url") or ""
+            zip_name = name
+            break
 if not zip_url:
     sys.exit(1)
 print(zip_url)

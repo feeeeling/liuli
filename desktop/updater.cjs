@@ -101,7 +101,7 @@ function summarizeReleaseNotes(body) {
   return joined.length > 480 ? `${joined.slice(0, 480)}…` : joined;
 }
 
-function selectWindowsAsset(release, arch = process.arch) {
+function selectWindowsAsset(release, arch = process.arch, electronVersion = process.versions?.electron || "") {
   if (!release || typeof release !== "object") {
     throw new Error("GitHub Release 响应格式无效。");
   }
@@ -115,8 +115,13 @@ function selectWindowsAsset(release, arch = process.arch) {
     assets.find((item) => String(item?.name || "").toLowerCase() === preferredName) ||
     assets.find((item) => {
       const n = String(item?.name || "").toLowerCase();
-      return n.endsWith(".zip") && n.includes("windows") && n.includes("liuli");
+      return n.endsWith(".zip") && n.includes("windows") && n.includes("liuli") && !n.includes("delta");
     });
+  const cleanElectron = String(electronVersion || "").trim().toLowerCase();
+  const deltaName = cleanElectron ? `liuli-delta-windows-${arch}-electron-${cleanElectron}.zip` : "";
+  const deltaAsset = deltaName
+    ? assets.find((item) => String(item?.name || "").toLowerCase() === deltaName)
+    : null;
   const sumsAsset = assets.find(
     (item) => String(item?.name || "").toLowerCase() === "sha256sums.txt",
   );
@@ -134,6 +139,13 @@ function selectWindowsAsset(release, arch = process.arch) {
           name: String(zipAsset.name),
           url: String(zipAsset.browser_download_url || ""),
           size: Number(zipAsset.size) || 0,
+        }
+      : null,
+    deltaAsset: deltaAsset
+      ? {
+          name: String(deltaAsset.name),
+          url: String(deltaAsset.browser_download_url || ""),
+          size: Number(deltaAsset.size) || 0,
         }
       : null,
     sumsAsset: sumsAsset
@@ -161,6 +173,40 @@ async function checkAppRootCandidate(candidateDir, exeName = "Liuli.exe") {
     (await nonEmptyFile(path.join(candidateDir, "resources", "daemon", "dist", "index.mjs"))) ||
     (await nonEmptyFile(path.join(candidateDir, "resources", "daemon", "index.mjs")));
   return hasExe && hasAsar && hasDaemon;
+}
+
+async function hydrateWindowsDelta(deltaExtractDir, currentTargetDir, hydratedOutDir, exeName = "Liuli.exe") {
+  let deltaRoot = deltaExtractDir;
+  if (!(await nonEmptyFile(path.join(deltaRoot, "resources", "app.asar")))) {
+    const entries = await fs.readdir(deltaExtractDir, { withFileTypes: true });
+    const nested = entries.find((e) => e.isDirectory());
+    if (nested && (await nonEmptyFile(path.join(deltaExtractDir, nested.name, "resources", "app.asar")))) {
+      deltaRoot = path.join(deltaExtractDir, nested.name);
+    } else {
+      throw new Error("增量更新包缺少 resources/app.asar，回退完整更新包。");
+    }
+  }
+  await fs.mkdir(hydratedOutDir, { recursive: true });
+  const existingEntries = await fs.readdir(currentTargetDir, { withFileTypes: true });
+  for (const entry of existingEntries) {
+    if (entry.name === "resources" || entry.name.startsWith(".liuli-update-")) continue;
+    await fs.cp(
+      path.join(currentTargetDir, entry.name),
+      path.join(hydratedOutDir, entry.name),
+      { recursive: true },
+    );
+  }
+  await fs.cp(
+    path.join(deltaRoot, "resources"),
+    path.join(hydratedOutDir, "resources"),
+    { recursive: true },
+  );
+  for (const docName of ["LICENSE-Liuli.txt", "使用说明.txt"]) {
+    if (await nonEmptyFile(path.join(deltaRoot, docName))) {
+      await fs.cp(path.join(deltaRoot, docName), path.join(hydratedOutDir, docName), { force: true });
+    }
+  }
+  return validateExtractedWindowsApp(hydratedOutDir, exeName);
 }
 
 async function validateExtractedWindowsApp(extractDir, exeName = "Liuli.exe") {
@@ -277,6 +323,7 @@ class DesktopUpdater {
     currentVersion,
     repo = process.env.LIULI_REPO || "feeeeling/liuli",
     arch = process.arch,
+    electronVersion = process.versions?.electron || "",
     isPackaged = false,
     allowUnpackaged = false,
     exePath = process.execPath,
@@ -290,6 +337,7 @@ class DesktopUpdater {
     this.currentVersion = currentVersion;
     this.repo = repo;
     this.arch = arch;
+    this.electronVersion = electronVersion;
     this.isPackaged = isPackaged;
     this.allowUnpackaged = allowUnpackaged;
     this.exePath = exePath;
@@ -377,7 +425,7 @@ class DesktopUpdater {
         throw new Error(`检查更新失败（HTTP ${response.status}）`);
       }
       const json = await response.json();
-      const parsed = selectWindowsAsset(json, this.arch);
+      const parsed = selectWindowsAsset(json, this.arch, this.electronVersion);
       this.lastCheckedAt = Date.now();
       if (compareVersions(parsed.version, this.currentVersion) <= 0) {
         this.availableRelease = null;
@@ -429,7 +477,7 @@ class DesktopUpdater {
       });
     }
     const release = this.availableRelease;
-    if (!release.zipAsset?.url) {
+    if (!release.zipAsset?.url && !release.deltaAsset?.url) {
       return this.setStatus({
         phase: "error",
         message: "该版本尚未提供 Windows 预编译安装包。",
@@ -448,42 +496,16 @@ class DesktopUpdater {
     const stageId = randomUUID().slice(0, 8);
     const stageRoot = path.join(parentDir, `.liuli-update-${stageId}`);
     const backupDir = path.join(stageRoot, "backup-app");
-    const extractDir = path.join(stageRoot, "extracted");
-    const safeAssetName = normalizeAssetKey(release.zipAsset.name) || "Liuli-windows.zip";
-    const zipPath = path.join(stageRoot, safeAssetName);
     const scriptPath = path.join(stageRoot, "apply-update.ps1");
 
-    this.busy = true;
-    try {
-      try {
-        await fs.mkdir(stageRoot, { recursive: true });
-      } catch (mkdirErr) {
-        if (mkdirErr && (mkdirErr.code === "EACCES" || mkdirErr.code === "EPERM")) {
-          throw new Error("当前安装目录无写入权限（如 Program Files），请以管理员身份运行或将琉璃移动到用户可写目录后再更新。");
-        }
-        throw mkdirErr;
-      }
-      this.setStatus({
-        phase: "downloading",
-        message: `正在下载 v${release.version}（0%）…`,
-        progress: 2,
-      });
+    const downloadAndPrepareAsset = async (asset, isDelta, subdirName) => {
+      const subRoot = path.join(stageRoot, subdirName);
+      const extractDir = path.join(subRoot, "extracted");
+      const safeAssetName = normalizeAssetKey(asset.name) || "Liuli-windows.zip";
+      const zipPath = path.join(subRoot, safeAssetName);
+      await fs.mkdir(subRoot, { recursive: true });
 
-      const sumsRes = await this.fetchImpl(release.sumsAsset.url, {
-        headers: { "User-Agent": `Liuli-Updater/${this.currentVersion}` },
-        signal: AbortSignal.timeout(30_000),
-      });
-      if (!sumsRes.ok) {
-        throw new Error(`下载 SHA256SUMS.txt 失败（HTTP ${sumsRes.status}）`);
-      }
-      const manifestText = await sumsRes.text();
-      this.setStatus({
-        phase: "downloading",
-        message: `正在下载 v${release.version}（4%）…`,
-        progress: 4,
-      });
-
-      const zipRes = await this.fetchImpl(release.zipAsset.url, {
+      const zipRes = await this.fetchImpl(asset.url, {
         headers: { "User-Agent": `Liuli-Updater/${this.currentVersion}` },
         signal: AbortSignal.timeout(300_000),
       });
@@ -491,7 +513,7 @@ class DesktopUpdater {
         throw new Error(`下载安装包失败（HTTP ${zipRes.status}）`);
       }
 
-      const totalBytes = Number(zipRes.headers?.get?.("content-length")) || release.zipAsset.size || 0;
+      const totalBytes = Number(zipRes.headers?.get?.("content-length")) || asset.size || 0;
       let downloaded = 0;
       let lastReportedPct = 4;
       const writer = createWriteStream(zipPath);
@@ -532,10 +554,63 @@ class DesktopUpdater {
         progress: 100,
         message: "下载完成，正在校验 SHA-256 并准备安装…",
       });
-      await verifyAssetSha256(zipPath, release.zipAsset.name, manifestText);
-
+      await verifyAssetSha256(zipPath, asset.name, manifestText);
       await this.extractZip(zipPath, extractDir);
-      const validatedSourceDir = await validateExtractedWindowsApp(extractDir, exeName);
+      if (isDelta) {
+        const hydratedDir = path.join(subRoot, "hydrated");
+        return hydrateWindowsDelta(extractDir, targetDir, hydratedDir, exeName);
+      }
+      return validateExtractedWindowsApp(extractDir, exeName);
+    };
+
+    let manifestText = "";
+    this.busy = true;
+    try {
+      try {
+        await fs.mkdir(stageRoot, { recursive: true });
+      } catch (mkdirErr) {
+        if (mkdirErr && (mkdirErr.code === "EACCES" || mkdirErr.code === "EPERM")) {
+          throw new Error("当前安装目录无写入权限（如 Program Files），请以管理员身份运行或将琉璃移动到用户可写目录后再更新。");
+        }
+        throw mkdirErr;
+      }
+      this.setStatus({
+        phase: "downloading",
+        message: `正在下载 v${release.version}（0%）…`,
+        progress: 2,
+      });
+
+      const sumsRes = await this.fetchImpl(release.sumsAsset.url, {
+        headers: { "User-Agent": `Liuli-Updater/${this.currentVersion}` },
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!sumsRes.ok) {
+        throw new Error(`下载 SHA256SUMS.txt 失败（HTTP ${sumsRes.status}）`);
+      }
+      manifestText = await sumsRes.text();
+      this.setStatus({
+        phase: "downloading",
+        message: `正在下载 v${release.version}（4%）…`,
+        progress: 4,
+      });
+
+      const canUseDelta = Boolean(release.deltaAsset?.url) && (await nonEmptyFile(this.exePath));
+      let validatedSourceDir;
+      if (canUseDelta) {
+        try {
+          validatedSourceDir = await downloadAndPrepareAsset(release.deltaAsset, true, "delta");
+        } catch (deltaErr) {
+          if (!release.zipAsset?.url) throw deltaErr;
+          this.setStatus({
+            phase: "downloading",
+            message: `正在下载完整安装包 v${release.version}（4%）…`,
+            progress: 4,
+          });
+          validatedSourceDir = await downloadAndPrepareAsset(release.zipAsset, false, "fallback-full");
+        }
+      } else {
+        validatedSourceDir = await downloadAndPrepareAsset(release.zipAsset, false, "full");
+      }
 
       const psScript = buildWindowsSwapScript({
         pid: this.pid,

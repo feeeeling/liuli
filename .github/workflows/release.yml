@@ -33,7 +33,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Liuli-windows-x64
-          path: Liuli-windows-x64.zip
+          path: |
+            Liuli-windows-x64.zip
+            liuli-delta-windows-x64-electron-*.zip
           if-no-files-found: error
       - uses: actions/download-artifact@v4
         with:
@@ -69,10 +71,13 @@ jobs:
           swift test --package-path app
           make app
           ditto -c -k --keepParent dist/Liuli.app Liuli-macos-arm64.zip
+          bash scripts/build-macos-delta.sh dist/Liuli.app .
       - uses: actions/upload-artifact@v4
         with:
           name: Liuli-macos-arm64
-          path: Liuli-macos-arm64.zip
+          path: |
+            Liuli-macos-arm64.zip
+            liuli-delta-macos-arm64-node-*.zip
           if-no-files-found: error
       - uses: actions/download-artifact@v4
         with:

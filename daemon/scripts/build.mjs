@@ -14,6 +14,6 @@ await esbuild.build({
   platform: "node",
   format: "esm",
   target: "node22",
-  packages: "external",
+  external: ["@earendil-works/pi-coding-agent", "undici"],
   logLevel: "info",
 });

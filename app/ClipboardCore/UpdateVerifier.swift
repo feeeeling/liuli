@@ -105,7 +105,22 @@ public struct ReleaseDescriptor: Equatable, Sendable {
     public let htmlURL: URL
     public let notesSummary: String
     public let macZipAsset: ReleaseAssetDescriptor?
+    public let macDeltaAssets: [String: ReleaseAssetDescriptor]
     public let checksumAsset: ReleaseAssetDescriptor?
+
+    public func preferredMacAsset(localNodeVersion: String?) -> (asset: ReleaseAssetDescriptor, isDelta: Bool)? {
+        if let raw = localNodeVersion?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            let lower = raw.lowercased()
+            let key = lower.hasPrefix("v") ? lower : "v\(lower)"
+            if let delta = macDeltaAssets[key] {
+                return (delta, true)
+            }
+        }
+        if let full = macZipAsset {
+            return (full, false)
+        }
+        return nil
+    }
 
     public static func parse(gitHubReleaseData: Data) throws -> ReleaseDescriptor {
         guard let obj = try? JSONSerialization.jsonObject(with: gitHubReleaseData) as? [String: Any],
@@ -131,10 +146,25 @@ public struct ReleaseDescriptor: Equatable, Sendable {
             parsedAssets.append(ReleaseAssetDescriptor(name: name, downloadURL: url, size: size))
         }
 
+        let deltaPrefix = "liuli-delta-macos-arm64-node-"
+        var deltaMap: [String: ReleaseAssetDescriptor] = [:]
+        for asset in parsedAssets {
+            let lower = asset.name.lowercased()
+            if lower.hasPrefix(deltaPrefix), lower.hasSuffix(".zip") {
+                let start = lower.index(lower.startIndex, offsetBy: deltaPrefix.count)
+                let end = lower.index(lower.endIndex, offsetBy: -4)
+                if start < end {
+                    let nodeVer = String(lower[start ..< end])
+                    let normalized = nodeVer.hasPrefix("v") ? nodeVer : "v\(nodeVer)"
+                    deltaMap[normalized] = asset
+                }
+            }
+        }
+
         let macZip = parsedAssets.first { $0.name.lowercased() == "liuli-macos-arm64.zip" }
             ?? parsedAssets.first {
                 let lower = $0.name.lowercased()
-                return lower.hasSuffix(".zip") && lower.contains("liuli") && !lower.contains("windows")
+                return lower.hasSuffix(".zip") && lower.contains("liuli") && !lower.contains("windows") && !lower.contains("delta")
             }
         let checksum = parsedAssets.first { $0.name.lowercased() == "sha256sums.txt" }
 
@@ -144,6 +174,7 @@ public struct ReleaseDescriptor: Equatable, Sendable {
             htmlURL: htmlURL,
             notesSummary: notesSummary,
             macZipAsset: macZip,
+            macDeltaAssets: deltaMap,
             checksumAsset: checksum
         )
     }
@@ -223,7 +254,68 @@ public enum SHA256Manifest {
     }
 }
 
+public enum LocalNodeRuntime {
+    public static func detectVersion(in appURL: URL) -> String? {
+        let fm = FileManager.default
+        let runtimeDir = appURL.appendingPathComponent("Contents/Resources/runtime", isDirectory: true)
+        let nodeURL = runtimeDir.appendingPathComponent("node")
+        guard fm.isExecutableFile(atPath: nodeURL.path) else { return nil }
+        let markerURL = runtimeDir.appendingPathComponent("node-version.txt")
+        if let raw = try? String(contentsOf: markerURL, encoding: .utf8) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if isValidNodeVersion(trimmed) {
+                return trimmed
+            }
+        }
+        let proc = Process()
+        proc.executableURL = nodeURL
+        proc.arguments = ["-v"]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+            guard proc.terminationStatus == 0,
+                  let out = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  isValidNodeVersion(out)
+            else { return nil }
+            return out
+        } catch {
+            return nil
+        }
+    }
+
+    private static func isValidNodeVersion(_ value: String) -> Bool {
+        guard value.hasPrefix("v") || value.hasPrefix("V") else { return false }
+        return SemanticVersion(value) != nil
+    }
+}
+
 public enum BundleSwapper {
+    public static func hydrateBundledRuntimeIfNeeded(
+        into candidateAppURL: URL,
+        from installedAppURL: URL
+    ) throws {
+        let fm = FileManager.default
+        let candidateRuntimeDir = candidateAppURL.appendingPathComponent("Contents/Resources/runtime", isDirectory: true)
+        let candidateNodeURL = candidateRuntimeDir.appendingPathComponent("node")
+        if fm.isExecutableFile(atPath: candidateNodeURL.path) {
+            return
+        }
+        let sourceNodeURL = installedAppURL.appendingPathComponent("Contents/Resources/runtime/node")
+        guard fm.isExecutableFile(atPath: sourceNodeURL.path) else {
+            throw UpdateVerificationError.incompleteAppBundle("本地缺少可复用的 Node 运行时")
+        }
+        try fm.createDirectory(at: candidateRuntimeDir, withIntermediateDirectories: true)
+        if fm.fileExists(atPath: candidateNodeURL.path) {
+            try fm.removeItem(at: candidateNodeURL)
+        }
+        try fm.copyItem(at: sourceNodeURL, to: candidateNodeURL)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: candidateNodeURL.path)
+    }
+
     public static func validateCandidateBundle(at appURL: URL, requireBundledNode: Bool = false) throws {
         let fm = FileManager.default
         let exePath = appURL.appendingPathComponent("Contents/MacOS/Liuli").path
