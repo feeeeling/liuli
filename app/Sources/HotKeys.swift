@@ -115,7 +115,9 @@ final class HotKeyManager {
             else {
                 return event
             }
-            if let keyWindow = NSApp.keyWindow, !(keyWindow is OverlayPanel) {
+            if let keyWindow = NSApp.keyWindow,
+               (keyWindow as? FloatingGlassPanel)?.kind != .translationOverlay
+            {
                 return event
             }
             if let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.hasMarkedText() {
@@ -142,7 +144,9 @@ final class HotKeyManager {
         }
         localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
             guard let self, self.state.isPanelVisible else { return event }
-            if let win = event.window, !(win is OverlayPanel) {
+            if let win = event.window,
+               (win as? FloatingGlassPanel)?.kind != .translationOverlay
+            {
                 self.state.hideIfAllowed(restoreFocus: false)
             }
             return event

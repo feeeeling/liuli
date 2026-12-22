@@ -23,7 +23,7 @@ const { promisify } = require("node:util");
 const { consumeSSE } = require("./stream.cjs");
 const { captureSelection, captureReadingContext } = require("./selection.cjs");
 const { constrain, fromEdge, heightLimit } = require("./panel-bounds.cjs");
-const { roundedRegion } = require("./window-appearance.cjs");
+const { roundedRegion, floatingWindowOptions, attachFloatingChrome } = require("./window-appearance.cjs");
 const { WindowChrome } = require("./window-chrome.cjs");
 const { ClipboardHistory } = require("./clipboard-history.cjs");
 const { ClipboardWindow } = require("./clipboard-window.cjs");
@@ -66,8 +66,7 @@ let panelGesture;
 let sizeWrites = Promise.resolve();
 let nativeGlass = false;
 let panelLayoutKey;
-let panelShapeKey;
-let panelMoveTimer;
+let panelChrome;
 let panelTarget;
 let inputContextSeq = 0;
 
@@ -152,13 +151,7 @@ function appearance() {
     fontScale: preferences.panelFontScale || "standard" };
 }
 function applyPanelShape(force = false) {
-  if (!window || window.isDestroyed()) return;
-  const { width, height } = window.getBounds();
-  const key = `${width}:${height}:${screen.getDisplayMatching(window.getBounds()).scaleFactor}`;
-  if (force !== true && panelShapeKey === key) return;
-  panelShapeKey = key;
-  window.setShape(roundedRegion(width, height));
-  windowChrome?.round(window);
+  panelChrome?.applyShape(force);
 }
 function applyAppearance() {
   // The Windows system Acrylic backdrop has its own rectangular compositor
@@ -168,7 +161,10 @@ function applyAppearance() {
   window.setBackgroundMaterial("none");
   settingsWindow.setBackgroundColor(nativeTheme.shouldUseDarkColors ? "#252527" : "#f3f3f5");
   applyPanelShape();
-  if (clipboardUI?.window && !clipboardUI.window.isDestroyed()) clipboardUI.window.setBackgroundMaterial("none");
+  if (clipboardUI?.window && !clipboardUI.window.isDestroyed()) {
+    clipboardUI.window.setBackgroundMaterial("none");
+    clipboardUI.applyShape?.();
+  }
   broadcast("appearance", appearance());
 }
 let preferences = {
@@ -299,7 +295,7 @@ function applyManualBounds(bounds, area, vertical = true) {
 }
 
 function beginPanelGesture(edge, cursor, native = false) {
-  clearTimeout(panelMoveTimer);
+  panelChrome?.clearMoveTimer();
   panelGesture = { edge, cursor, native, bounds: window.getBounds(),
     area: screen.getDisplayMatching(window.getBounds()).workArea };
   if (edge !== "move") panelLayout({ maxHeight: heightLimit(manualPanelSize?.height, panelGesture.area), userSized: true, liveResize: true });
@@ -1077,28 +1073,24 @@ else {
           sandbox: true,
         },
       });
-      window = new BrowserWindow({
-        title: "琉璃 Liuli",
-        width: 420,
-        height: 330,
-        minWidth: 360,
-        minHeight: 140,
-        frame: false,
-        transparent: true,
-        thickFrame: false,
-        hasShadow: false,
-        roundedCorners: false,
-        resizable: true,
-        alwaysOnTop: true,
-        skipTaskbar: true,
-        backgroundColor: "#00000000",
-        icon: iconPath,
-        show: false,
-        webPreferences: {
+      window = new BrowserWindow(
+        floatingWindowOptions({
+          title: "琉璃 Liuli",
+          width: 420,
+          height: 330,
+          minWidth: 360,
+          minHeight: 140,
+          icon: iconPath,
           preload: path.join(__dirname, "preload.cjs"),
-          nodeIntegration: false,
-          contextIsolation: true,
-          sandbox: true,
+        }),
+      );
+      panelChrome = attachFloatingChrome(window, {
+        screen,
+        windowChrome,
+        allowUserResize: true,
+        onMoved: () => {
+          if (window.isDestroyed() || panelGesture) return;
+          fitPanel(screen.getDisplayMatching(window.getBounds()).workArea);
         },
       });
       for (const target of [window, settingsWindow]) {
@@ -1115,15 +1107,6 @@ else {
           window.hide();
       });
       window.webContents.on("context-menu", (_event, params) => popupPanelMenu(params));
-      window.on("moved", () => {
-        clearTimeout(panelMoveTimer);
-        if (window.isVisible() && !panelGesture) panelMoveTimer = setTimeout(() => {
-          if (window.isDestroyed() || panelGesture) return;
-          fitPanel(screen.getDisplayMatching(window.getBounds()).workArea);
-          applyPanelShape();
-        }, 100);
-      });
-      window.on("resize", () => applyPanelShape());
       // Windows can take the outermost pixels before Chromium receives a
       // pointer event. Treat that native sizing loop as the same gesture.
       window.on("will-resize", (event, requested, details) => {
@@ -1144,7 +1127,6 @@ else {
       window.on("resized", () => {
         if (panelGesture?.native) void Promise.resolve(endPanelGesture()).catch(error => console.error("[liuli] panel size:", error.message));
       });
-      window.on("show", () => applyPanelShape(true));
       screen.on("display-metrics-changed", () => fitPanel(screen.getDisplayMatching(window.getBounds()).workArea));
       window.on("close", (event) => {
         if (!quitting && tray) {
@@ -1244,7 +1226,7 @@ else {
     event.preventDefault();
     if (quitting) return;
     quitting = true;
-    clearTimeout(panelMoveTimer);
+    panelChrome?.clearMoveTimer();
     updater?.stopAutoCheck();
     windowChrome?.close();
     cancelCapture();

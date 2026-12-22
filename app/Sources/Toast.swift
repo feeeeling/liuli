@@ -3,37 +3,40 @@ import SwiftUI
 
 @MainActor
 enum Toast {
-    private static var panel: NSPanel?
+    private static var panel: FloatingGlassPanel?
     private static var dismissTask: Task<Void, Never>?
 
     static func show(_ text: String, action: (() -> Void)? = nil) {
         hide()
-        let hosting = NSHostingView(
-            rootView: ToastView(text: text, clickable: action != nil) {
-                hide()
-                action?()
-            }
-        )
-        let fitted = hosting.fittingSize
+        let root = ToastView(text: text, clickable: action != nil) {
+            hide()
+            action?()
+        }
+        let probe = NSHostingView(rootView: root)
+        let fitted = probe.fittingSize
         let width = min(max(ceil(fitted.width), 260), 400)
         let height = max(ceil(fitted.height), 44)
-        hosting.frame = NSRect(x: 0, y: 0, width: width, height: height)
-        let panel = OverlayPanel(
-            contentRect: hosting.frame,
-            styleMask: [.borderless, .fullSizeContentView, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
+        let rect = NSRect(x: 0, y: 0, width: width, height: height)
+        let panel = GlassChrome.makePanel(
+            kind: .toast,
+            contentRect: rect,
+            level: .statusBar,
+            allowKey: false,
+            locksSize: true,
+            movableByBackground: false,
+            sharingType: .readOnly
         )
-        panel.isFloatingPanel = true
-        panel.level = .statusBar
-        GlassChrome.configurePanel(panel)
-        panel.hidesOnDeactivate = false
-        panel.contentView = GlassChrome.wrap(hosting, cornerRadius: LiuliTheme.panelRadius)
+        GlassChrome.installContent(root, into: panel, cornerRadius: LiuliTheme.panelRadius)
         if let screen = NSScreen.main?.visibleFrame {
-            panel.setFrameOrigin(NSPoint(
-                x: screen.midX - width / 2,
-                y: screen.minY + 80
-            ))
+            panel.applyProgrammaticFrame(
+                NSRect(
+                    x: screen.midX - width / 2,
+                    y: screen.minY + 80,
+                    width: width,
+                    height: height
+                ),
+                display: true
+            )
         }
         panel.orderFrontRegardless()
         self.panel = panel

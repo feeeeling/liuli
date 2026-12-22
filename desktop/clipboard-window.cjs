@@ -2,7 +2,7 @@ const { BrowserWindow, screen, clipboard, ClipboardItem, app } = require("electr
 const path = require("node:path");
 const { execFile } = require("node:child_process");
 const { promisify } = require("node:util");
-const { roundedRegion } = require("./window-appearance.cjs");
+const { floatingWindowOptions, attachFloatingChrome } = require("./window-appearance.cjs");
 
 class ClipboardWindow {
   constructor({ history, chrome, primaryWindows, quitting, autoPaste, onFallback }) {
@@ -13,24 +13,30 @@ class ClipboardWindow {
   }
   async create() {
     if (this.window && !this.window.isDestroyed()) return this.loading;
-    this.window = new BrowserWindow({ title: "琉璃 · 剪贴板历史", width: 480, height: 520,
-      frame: false, transparent: true, backgroundColor: "#00000000", thickFrame: false,
-      hasShadow: false, roundedCorners: false, resizable: false, skipTaskbar: true,
-      alwaysOnTop: true, show: false, webPreferences: { preload: path.join(__dirname, "preload.cjs"),
-        nodeIntegration: false, contextIsolation: true, sandbox: true } });
+    this.window = new BrowserWindow(
+      floatingWindowOptions({
+        title: "琉璃 · 剪贴板历史",
+        width: 480,
+        height: 520,
+        preload: path.join(__dirname, "preload.cjs"),
+      }),
+    );
     this.window.setMenu(null);
     this.window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     this.window.webContents.on("will-navigate", event => event.preventDefault());
-    this.window.on("show", () => {
-      if (!this.window || this.window.isDestroyed()) return;
-      const { width, height } = this.window.getBounds();
-      this.window.setShape(roundedRegion(width, height));
-      this.chrome?.round(this.window);
+    this.window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+    this.floatingChrome = attachFloatingChrome(this.window, {
+      screen,
+      windowChrome: this.chrome,
+      allowUserResize: false,
     });
     this.window.on("blur", () => { if (!this.using) this.window.hide(); });
     this.window.on("close", event => { if (!this.quitting()) { event.preventDefault(); void this.hide(); } });
     this.loading = this.window.loadFile(path.join(__dirname, "renderer", "clipboard.html"));
     await this.loading;
+  }
+  applyShape(force = false) {
+    return this.floatingChrome?.applyShape(force);
   }
   async show() {
     if (!this.history || this.quitting()) return;
@@ -47,8 +53,8 @@ class ClipboardWindow {
     const width = Math.min(480, area.width - 24), height = Math.min(this.contentHeight(this.history.status.count), area.height - 24);
     const x = Math.max(area.x + 12, Math.min(cursor.x + 12, area.x + area.width - width - 12));
     const y = Math.max(area.y + 12, Math.min(cursor.y + 12, area.y + area.height - height - 12));
-    this.window.setResizable(true); this.window.setBounds({ x, y, width, height }); this.window.setResizable(false);
-    this.window.setShape(roundedRegion(width, height)); this.chrome?.round(this.window);
+    this.window.setBounds({ x, y, width, height });
+    this.applyShape(true);
     this.window.show(); this.window.focus();
     this.window.webContents.send("liuli:command", { type: "clipboard-open" });
     } finally { this.opening = false; }
@@ -60,8 +66,8 @@ class ClipboardWindow {
     const height = Math.min(this.contentHeight(count), area.height - 24);
     const y = Math.max(area.y + 12, Math.min(bounds.y, area.y + area.height - height - 12));
     if (bounds.height === height && bounds.y === y) return;
-    this.window.setResizable(true); this.window.setBounds({ ...bounds, y, height }); this.window.setResizable(false);
-    this.window.setShape(roundedRegion(bounds.width, height)); this.chrome?.round(this.window);
+    this.window.setBounds({ ...bounds, y, height });
+    this.applyShape();
   }
   async restore(paste = false) {
     const target = this.target;

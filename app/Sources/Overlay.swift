@@ -5,8 +5,8 @@ import SwiftUI
 @MainActor
 final class OverlayPanelController {
     private let state: AppState
-    private var panel: OverlayPanel?
-    private var hosting: NSHostingView<OverlayRoot>?
+    private var panel: FloatingGlassPanel?
+    private var hosting: NSHostingView<FloatingPanelSurface<OverlayRoot>>?
     private var previousApp: NSRunningApplication?
     private weak var previousWindow: NSWindow?
     private var visibilityToken = 0
@@ -119,22 +119,17 @@ final class OverlayPanelController {
         }
     }
 
-    private func ensurePanel() -> OverlayPanel {
+    private func ensurePanel() -> FloatingGlassPanel {
         if let panel { return panel }
-        let panel = OverlayPanel(
+        let panel = GlassChrome.makePanel(
+            kind: .translationOverlay,
             contentRect: NSRect(x: 0, y: 0, width: LiuliTheme.panelWidth, height: 220),
-            styleMask: [.borderless, .fullSizeContentView, .resizable, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
+            level: .floating,
+            allowKey: false,
+            locksSize: false,
+            movableByBackground: true,
+            sharingType: .none
         )
-        panel.isFloatingPanel = true
-        panel.level = .floating
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-        GlassChrome.configurePanel(panel)
-        panel.hidesOnDeactivate = false
-        panel.sharingType = .none
-        panel.isMovableByWindowBackground = true
-        panel.becomesKeyOnlyIfNeeded = true
         panel.minSize = NSSize(width: 320, height: state.followUpOpen ? 300 : 140)
         panel.maxSize = NSSize(width: 900, height: 900)
 
@@ -143,17 +138,10 @@ final class OverlayPanelController {
         let root = OverlayRoot(state: state) { [weak self] metric in
             self?.applyContentMetric(metric)
         }
-        let hosting = NSHostingView(rootView: root)
-        hosting.safeAreaRegions = []
-        hosting.focusRingType = .none
-        updateHostingSizing()
-        let chrome = GlassChrome.wrap(hosting, cornerRadius: LiuliTheme.panelRadius)
-        chrome.focusRingType = .none
-        panel.contentView = chrome
-        panel.hostingView = hosting
-        stripFocusChrome(hosting)
+        let hosting = GlassChrome.installContent(root, into: panel, cornerRadius: LiuliTheme.panelRadius)
         self.panel = panel
         self.hosting = hosting
+        updateHostingSizing()
         NotificationCenter.default.addObserver(
             forName: NSWindow.willStartLiveResizeNotification,
             object: panel,
@@ -277,13 +265,12 @@ final class OverlayPanelController {
             || abs(frame.origin.x - panel.frame.origin.x) > 0.5
         {
             applyingSize = true
-            panel.setFrame(frame, display: true)
-            if panel.hasShadow { panel.invalidateShadow() }
+            panel.applyProgrammaticFrame(frame, display: true)
             applyingSize = false
         }
     }
 
-    private func position(_ panel: NSPanel) {
+    private func position(_ panel: FloatingGlassPanel) {
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.visibleFrame, false) } ?? NSScreen.main
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
@@ -303,8 +290,7 @@ final class OverlayPanelController {
         origin.x = min(max(origin.x, visible.minX + 12), visible.maxX - frame.width - 12)
         origin.y = min(max(origin.y, visible.minY + 12), visible.maxY - frame.height - 12)
         applyingSize = true
-        panel.setFrame(NSRect(origin: origin, size: frame.size), display: false)
-        if panel.hasShadow { panel.invalidateShadow() }
+        panel.applyProgrammaticFrame(NSRect(origin: origin, size: frame.size), display: false)
         applyingSize = false
     }
 }
@@ -312,57 +298,12 @@ final class OverlayPanelController {
 private struct EditorChromeStripper: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let view = NSView(frame: .zero)
-        DispatchQueue.main.async { stripFocusChrome(view) }
+        DispatchQueue.main.async { GlassChrome.stripFocusAndScrollChrome(from: view) }
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
-        DispatchQueue.main.async { stripFocusChrome(nsView) }
-    }
-}
-
-@MainActor private func stripFocusChrome(_ view: NSView) {
-    view.focusRingType = .none
-    if let scroll = view as? NSScrollView {
-        scroll.borderType = .noBorder
-        scroll.focusRingType = .none
-        scroll.drawsBackground = false
-        scroll.backgroundColor = .clear
-        scroll.hasVerticalScroller = false
-        scroll.hasHorizontalScroller = false
-        scroll.autohidesScrollers = true
-    }
-    if let text = view as? NSTextView {
-        text.focusRingType = .none
-        text.drawsBackground = false
-        text.enclosingScrollView?.borderType = .noBorder
-        text.enclosingScrollView?.drawsBackground = false
-        text.enclosingScrollView?.focusRingType = .none
-    }
-    view.wantsLayer = true
-    view.layer?.borderWidth = 0
-    view.layer?.borderColor = CGColor.clear
-    for sub in view.subviews {
-        stripFocusChrome(sub)
-    }
-}
-
-final class OverlayPanel: NSPanel {
-    var allowKey = false
-    weak var hostingView: NSView?
-
-    override var canBecomeKey: Bool { allowKey }
-    override var canBecomeMain: Bool { false }
-    override var acceptsFirstResponder: Bool { allowKey }
-
-    override func becomeKey() {
-        super.becomeKey()
-        if let target = hostingView {
-            stripFocusChrome(target)
-            DispatchQueue.main.async {
-                stripFocusChrome(target)
-            }
-        }
+        DispatchQueue.main.async { GlassChrome.stripFocusAndScrollChrome(from: nsView) }
     }
 }
 

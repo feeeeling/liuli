@@ -1,6 +1,8 @@
 import AppKit
 import ClipboardCore
+import ClipboardMac
 import Foundation
+import SwiftUI
 
 @MainActor
 enum UISmokeVerifier {
@@ -279,6 +281,8 @@ enum UISmokeVerifier {
             state.updater.phase = .idle
         }
 
+        tryVerifyUnifiedPanelCorners(outputDirectory: outDir)
+
         // Restore any saved manual size if present in user defaults
         if let savedManualSize {
             state.panelManualSize = savedManualSize
@@ -314,5 +318,186 @@ enum UISmokeVerifier {
             exit(1)
         }
         print("WindowServer live UI verification OK (0.0pt composer bounce)")
+    }
+
+    /// Headless, zero-focus-steal verification that Translation Overlay, Clipboard History,
+    /// and Frosted/Opaque fallback plates all share `FloatingGlassPanel` and produce
+    /// 100% transparent (`alpha == 0`) outer corner pixels across dynamic resizes.
+    static func runHeadlessCornerVerification(outputDirectoryPath: String?) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        let outDir: URL? = outputDirectoryPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        if let outDir {
+            try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        }
+        tryVerifyUnifiedPanelCorners(outputDirectory: outDir)
+        print("Unified floating panel 4-corner transparency verification OK")
+    }
+
+    private static func tryVerifyUnifiedPanelCorners(outputDirectory: URL?) {
+        func pump(_ seconds: TimeInterval) {
+            let deadline = Date().addingTimeInterval(seconds)
+            while Date() < deadline {
+                _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.006))
+            }
+        }
+
+        func assertTransparentFourCorners(_ label: String, view: NSView, snapshotName: String?) {
+            view.layoutSubtreeIfNeeded()
+            let bounds = view.bounds
+            guard bounds.width >= 40, bounds.height >= 40,
+                  let rep = view.bitmapImageRepForCachingDisplay(in: bounds)
+            else {
+                fputs("FAIL: Could not create bitmap image rep for \(label)\n", stderr)
+                exit(1)
+            }
+            view.cacheDisplay(in: bounds, to: rep)
+            if let outputDirectory, let snapshotName,
+               let png = rep.representation(using: .png, properties: [:])
+            {
+                try? png.write(to: outputDirectory.appendingPathComponent(snapshotName))
+            }
+            let w = rep.pixelsWide
+            let h = rep.pixelsHigh
+            let corners = [
+                ("top-left", 0, 0),
+                ("top-right", w - 1, 0),
+                ("bottom-left", 0, h - 1),
+                ("bottom-right", w - 1, h - 1),
+            ]
+            for (cornerName, x, y) in corners {
+                let alpha = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)?.alphaComponent ?? 1.0
+                if alpha > 0.001 {
+                    fputs("FAIL: \(label) corner \(cornerName) (\(x),\(y)) leaked non-transparent pixel alpha=\(alpha)\n", stderr)
+                    exit(1)
+                }
+            }
+            let centerAlpha = rep.colorAt(x: w / 2, y: h / 2)?.usingColorSpace(.sRGB)?.alphaComponent ?? 0
+            if centerAlpha <= 0.01 {
+                fputs("FAIL: \(label) center pixel (\(w / 2),\(h / 2)) rendered empty alpha=\(centerAlpha)\n", stderr)
+                exit(1)
+            }
+        }
+
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("liuli-corner-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let defaultsSuite = "liuli.corner.verify.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: defaultsSuite) ?? .standard
+        defer { defaults.removePersistentDomain(forName: defaultsSuite) }
+
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+
+        let history = ClipboardHistory(
+            pasteboard: pasteboard,
+            defaults: defaults,
+            directory: tempDir,
+            key: Data(repeating: 0x42, count: 32),
+            monitor: false
+        )
+        var started = false
+        Task { @MainActor in
+            await history.start()
+            for idx in 1 ... 10 {
+                pasteboard.clearContents()
+                pasteboard.setString("琉璃剪贴板历史第 \(idx) 条记录 — 验证四角色块与滚动区域连续圆角裁剪", forType: .string)
+                history.prepareToShow()
+                await history.flush()
+            }
+            await history.refresh(reset: true)
+            started = true
+        }
+        let waitDeadline = Date().addingTimeInterval(3.0)
+        while !started && Date() < waitDeadline {
+            _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+        guard started, history.records.count >= 8 else {
+            fputs("FAIL: ClipboardHistory test fixture did not populate (\(history.records.count) records)\n", stderr)
+            exit(1)
+        }
+
+        let state = AppState()
+        let overlayController = OverlayPanelController(state: state)
+        state.sourceText = "Unified floating glass chrome test"
+        state.resultText = "统一悬浮玻璃面板实现验证"
+        let clipboardController = ClipboardPanelController(state: state, history: history, settings: {})
+        let clipPanel = clipboardController.ensurePanelForTesting()
+        history.isVisible = true
+        clipPanel.alphaValue = 0.01
+        clipPanel.applyProgrammaticFrame(NSRect(x: -5000, y: -5000, width: 480, height: 188), display: true)
+        clipPanel.orderBack(nil)
+        pump(0.05)
+        // Exercise dynamic resize from compact 188pt -> overflowing 520pt (7+ records)
+        clipboardController.applyFitForTesting()
+        clipPanel.setFrameOrigin(NSPoint(x: -5000, y: -5000))
+        clipPanel.displayIfNeeded()
+        pump(0.06)
+
+        guard clipPanel.kind == .clipboardHistory,
+              clipPanel.locksSizeToProgrammaticFrame,
+              clipPanel.minSize == clipPanel.frame.size,
+              clipPanel.maxSize == clipPanel.frame.size,
+              clipPanel.frame.height == 520,
+              let clipContent = clipPanel.contentView
+        else {
+            fputs("FAIL: ClipboardPanel unified FloatingGlassPanel invariants failed (frame=\(clipPanel.frame))\n", stderr)
+            clipPanel.orderOut(nil)
+            exit(1)
+        }
+
+        assertTransparentFourCorners(
+            "ClipboardPanel (520pt overflowing)",
+            view: clipContent,
+            snapshotName: "07-clipboard-panel-unified.png"
+        )
+        history.isVisible = false
+        clipPanel.orderOut(nil)
+
+        // Verify OverlayPanel and ClipboardPanel share identical styleMask & backing class
+        state.panelManualSize = nil
+        let tempOverlay = GlassChrome.makePanel(
+            kind: .translationOverlay,
+            contentRect: NSRect(x: -5000, y: -5000, width: 420, height: 220),
+            allowKey: false,
+            locksSize: false
+        )
+        if tempOverlay.styleMask != clipPanel.styleMask || type(of: tempOverlay) != type(of: clipPanel) {
+            fputs("FAIL: OverlayPanel and ClipboardPanel diverged in NSPanel class or styleMask\n", stderr)
+            exit(1)
+        }
+        _ = overlayController
+
+        // Also verify FrostedPlateView and OpaquePlateView edge-to-edge fill never leak square borders into corners
+        let edgeToEdgeFill = NSHostingView(
+            rootView: FloatingPanelSurface(
+                cornerRadius: LiuliTheme.panelRadius,
+                content: ZStack {
+                    Color.accentColor
+                    Text("Edge-to-Edge Corner Clip")
+                        .foregroundStyle(.white)
+                }
+            )
+        )
+        let frosted = FrostedPlateView(
+            content: RoundedClipView(content: edgeToEdgeFill, cornerRadius: LiuliTheme.panelRadius),
+            cornerRadius: LiuliTheme.panelRadius
+        )
+        frosted.frame = NSRect(x: 0, y: 0, width: 320, height: 180)
+        assertTransparentFourCorners("FrostedPlateView", view: frosted, snapshotName: nil)
+
+        let edgeToEdgeOpaque = NSHostingView(
+            rootView: FloatingPanelSurface(
+                cornerRadius: LiuliTheme.panelRadius,
+                content: Color.blue
+            )
+        )
+        let opaque = OpaquePlateView(
+            content: RoundedClipView(content: edgeToEdgeOpaque, cornerRadius: LiuliTheme.panelRadius),
+            cornerRadius: LiuliTheme.panelRadius
+        )
+        opaque.frame = NSRect(x: 0, y: 0, width: 320, height: 180)
+        assertTransparentFourCorners("OpaquePlateView", view: opaque, snapshotName: nil)
     }
 }

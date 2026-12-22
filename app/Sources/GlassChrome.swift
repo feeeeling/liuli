@@ -1,10 +1,129 @@
 import AppKit
+import SwiftUI
+
+/// Shared floating NSPanel used by Translation Overlay, Clipboard History, and Toast
+/// so every floating surface shares identical WindowServer backing, corner masking, and focus-ring stripping.
+@MainActor
+final class FloatingGlassPanel: NSPanel {
+    enum Kind {
+        case translationOverlay
+        case clipboardHistory
+        case toast
+    }
+
+    let kind: Kind
+    var allowKey: Bool
+    var locksSizeToProgrammaticFrame: Bool
+    weak var hostingView: NSView?
+
+    init(
+        kind: Kind,
+        contentRect: NSRect,
+        allowKey: Bool,
+        locksSizeToProgrammaticFrame: Bool
+    ) {
+        self.kind = kind
+        self.allowKey = allowKey
+        self.locksSizeToProgrammaticFrame = locksSizeToProgrammaticFrame
+        super.init(
+            contentRect: contentRect,
+            styleMask: [.borderless, .fullSizeContentView, .resizable, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        if locksSizeToProgrammaticFrame {
+            minSize = contentRect.size
+            maxSize = contentRect.size
+        }
+    }
+
+    override var canBecomeKey: Bool { allowKey }
+    override var canBecomeMain: Bool { false }
+    override var acceptsFirstResponder: Bool { allowKey }
+
+    override func becomeKey() {
+        super.becomeKey()
+        if let target = hostingView {
+            GlassChrome.stripFocusAndScrollChrome(from: target)
+            DispatchQueue.main.async { [weak target] in
+                if let target {
+                    GlassChrome.stripFocusAndScrollChrome(from: target)
+                }
+            }
+        }
+    }
+
+    func applyProgrammaticFrame(_ frame: NSRect, display: Bool) {
+        if locksSizeToProgrammaticFrame {
+            minSize = frame.size
+            maxSize = frame.size
+        }
+        setFrame(frame, display: display)
+        contentView?.layoutSubtreeIfNeeded()
+        if let target = hostingView {
+            GlassChrome.stripFocusAndScrollChrome(from: target)
+        }
+        if hasShadow {
+            invalidateShadow()
+        }
+    }
+}
+
+typealias OverlayPanel = FloatingGlassPanel
 
 /// Panel / toast chrome: Liquid Glass on macOS 26+, frosted `NSVisualEffectView` below.
 @MainActor
 enum GlassChrome {
     static var usesLiquidGlass: Bool {
         shouldUseLiquidGlass && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+    }
+
+    /// Unified factory for all floating panels in Liuli.
+    static func makePanel(
+        kind: FloatingGlassPanel.Kind,
+        contentRect: NSRect,
+        level: NSWindow.Level = .floating,
+        allowKey: Bool,
+        locksSize: Bool,
+        movableByBackground: Bool = false,
+        sharingType: NSWindow.SharingType = .none
+    ) -> FloatingGlassPanel {
+        let panel = FloatingGlassPanel(
+            kind: kind,
+            contentRect: contentRect,
+            allowKey: allowKey,
+            locksSizeToProgrammaticFrame: locksSize
+        )
+        panel.isFloatingPanel = true
+        panel.level = level
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        configurePanel(panel)
+        panel.hidesOnDeactivate = false
+        panel.sharingType = sharingType
+        panel.isMovableByWindowBackground = movableByBackground
+        panel.becomesKeyOnlyIfNeeded = !allowKey
+        return panel
+    }
+
+    /// Unified SwiftUI content installer so every floating panel applies identical continuous
+    /// corner clipping, safe-area suppression, and AppKit focus/scroll chrome stripping.
+    @discardableResult
+    static func installContent<Content: View>(
+        _ rootView: Content,
+        into panel: FloatingGlassPanel,
+        cornerRadius: CGFloat = LiuliTheme.panelRadius
+    ) -> NSHostingView<FloatingPanelSurface<Content>> {
+        let surface = FloatingPanelSurface(cornerRadius: cornerRadius, content: rootView)
+        let hosting = NSHostingView(rootView: surface)
+        hosting.sizingOptions = []
+        hosting.safeAreaRegions = []
+        hosting.focusRingType = .none
+        let chrome = wrap(hosting, cornerRadius: cornerRadius)
+        chrome.focusRingType = .none
+        panel.contentView = chrome
+        panel.hostingView = hosting
+        stripFocusAndScrollChrome(from: hosting)
+        return hosting
     }
 
     /// Configure transparent floating panel properties to match the active chrome.
@@ -17,16 +136,17 @@ enum GlassChrome {
         panel.hasShadow = !usesLiquidGlass
     }
 
-    static func wrap(_ content: NSView, cornerRadius: CGFloat = 16) -> NSView {
+    static func wrap(_ content: NSView, cornerRadius: CGFloat = LiuliTheme.panelRadius) -> NSView {
+        let clipped = RoundedClipView(content: content, cornerRadius: cornerRadius)
         if usesLiquidGlass {
             if #available(macOS 26.0, *) {
-                return wrapLiquidGlass(content, cornerRadius: cornerRadius)
+                return wrapLiquidGlass(clipped, cornerRadius: cornerRadius)
             }
         }
         if NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
-            return OpaquePlateView(content: content, cornerRadius: cornerRadius)
+            return OpaquePlateView(content: clipped, cornerRadius: cornerRadius)
         }
-        return FrostedPlateView(content: content, cornerRadius: cornerRadius)
+        return FrostedPlateView(content: clipped, cornerRadius: cornerRadius)
     }
 
     static var shouldUseLiquidGlass: Bool {
@@ -40,7 +160,7 @@ enum GlassChrome {
     }
 
     @available(macOS 26.0, *)
-    private static func wrapLiquidGlass(_ content: NSView, cornerRadius: CGFloat) -> NSView {
+    private static func wrapLiquidGlass(_ clippedContent: RoundedClipView, cornerRadius: CGFloat) -> NSView {
         let glass = NSGlassEffectView()
         glass.cornerRadius = cornerRadius
         glass.style = .regular
@@ -49,24 +169,50 @@ enum GlassChrome {
             return NSColor.black.withAlphaComponent(dark ? 0.32 : 0.10)
         }
         glass.focusRingType = .none
-        content.focusRingType = .none
-        content.wantsLayer = true
-        content.layer?.cornerRadius = cornerRadius
-        content.layer?.cornerCurve = .continuous
-        content.layer?.masksToBounds = true
-        content.layer?.backgroundColor = NSColor.clear.cgColor
-        glass.contentView = content
-        content.translatesAutoresizingMaskIntoConstraints = false
-        let container = content.superview ?? glass
-        if container !== content {
+        glass.contentView = clippedContent
+        clippedContent.translatesAutoresizingMaskIntoConstraints = false
+        let container = clippedContent.superview ?? glass
+        if container !== clippedContent {
             NSLayoutConstraint.activate([
-                content.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-                content.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-                content.topAnchor.constraint(equalTo: container.topAnchor),
-                content.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+                clippedContent.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                clippedContent.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                clippedContent.topAnchor.constraint(equalTo: container.topAnchor),
+                clippedContent.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             ])
         }
         return glass
+    }
+
+    static func stripFocusAndScrollChrome(from view: NSView?) {
+        guard let view else { return }
+        view.focusRingType = .none
+        if let scroll = view as? NSScrollView {
+            scroll.borderType = .noBorder
+            scroll.focusRingType = .none
+            scroll.drawsBackground = false
+            scroll.backgroundColor = .clear
+            scroll.hasVerticalScroller = false
+            scroll.hasHorizontalScroller = false
+            scroll.autohidesScrollers = true
+        }
+        if let field = view as? NSTextField {
+            field.focusRingType = .none
+            if field.isEditable {
+                field.drawsBackground = false
+                field.isBordered = false
+                field.isBezeled = false
+            }
+        }
+        if let text = view as? NSTextView {
+            text.focusRingType = .none
+            text.drawsBackground = false
+            text.enclosingScrollView?.borderType = .noBorder
+            text.enclosingScrollView?.drawsBackground = false
+            text.enclosingScrollView?.focusRingType = .none
+        }
+        for sub in view.subviews {
+            stripFocusAndScrollChrome(from: sub)
+        }
     }
 
     static func roundedMask(cornerRadius: CGFloat) -> NSImage {
@@ -87,33 +233,141 @@ enum GlassChrome {
     }
 }
 
+/// Shared SwiftUI root wrapper applied to every floating panel's view hierarchy.
+struct FloatingPanelSurface<Content: View>: View {
+    let cornerRadius: CGFloat
+    let content: Content
+
+    var body: some View {
+        content
+            .focusable(false)
+            .focusEffectDisabled()
+            .ignoresSafeArea()
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+    }
+}
+
+/// Dedicated AppKit continuous-corner clip container that owns its backing CALayer
+/// so NSHostingView, NSScrollView pockets, or focus rings can never bleed into the 4 corners.
+@MainActor
+final class RoundedClipView: NSView {
+    private let cornerRadius: CGFloat
+
+    init(content: NSView, cornerRadius: CGFloat) {
+        self.cornerRadius = cornerRadius
+        super.init(frame: content.frame)
+        focusRingType = .none
+        wantsLayer = true
+        clipsToBounds = true
+        enforceCornerMask()
+
+        content.focusRingType = .none
+        content.wantsLayer = true
+        content.layer?.backgroundColor = NSColor.clear.cgColor
+        content.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(content)
+        NSLayoutConstraint.activate([
+            content.leadingAnchor.constraint(equalTo: leadingAnchor),
+            content.trailingAnchor.constraint(equalTo: trailingAnchor),
+            content.topAnchor.constraint(equalTo: topAnchor),
+            content.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        super.updateLayer()
+        enforceCornerMask()
+    }
+
+    override func layout() {
+        super.layout()
+        enforceCornerMask()
+    }
+
+    private func enforceCornerMask() {
+        layer?.cornerRadius = cornerRadius
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+    }
+}
+
+/// Non-interactive continuous-rounded 1px inner border rim used by non-Liquid-Glass plates
+/// (`NSVisualEffectView` resets `layer.cornerRadius` on its own layer during `updateLayer()`,
+/// so drawing a border directly on `NSVisualEffectView.layer` would draw a square 4-corner box).
+@MainActor
+private final class RoundedRimView: NSView {
+    private let cornerRadius: CGFloat
+
+    init(cornerRadius: CGFloat) {
+        self.cornerRadius = cornerRadius
+        super.init(frame: .zero)
+        wantsLayer = true
+        translatesAutoresizingMaskIntoConstraints = false
+        applyRim()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func layout() {
+        super.layout()
+        applyRim()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyRim()
+    }
+
+    func applyRim() {
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        layer?.cornerRadius = cornerRadius
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+        layer?.borderWidth = 1
+        layer?.borderColor = NSColor.white.withAlphaComponent(dark ? 0.20 : 0.45).cgColor
+    }
+}
+
 /// Frosted plate that samples the desktop. `maskImage` keeps the window shadow rounded.
 @MainActor
 final class FrostedPlateView: NSVisualEffectView {
     private let tint = NSView()
+    private let rim: RoundedRimView
     private let cornerRadius: CGFloat
     private nonisolated(unsafe) var displayObserver: NSObjectProtocol?
 
     init(content: NSView, cornerRadius: CGFloat) {
         self.cornerRadius = cornerRadius
+        self.rim = RoundedRimView(cornerRadius: cornerRadius)
         super.init(frame: .zero)
         material = .hudWindow
         blendingMode = .behindWindow
         state = .active
         wantsLayer = true
         maskImage = GlassChrome.roundedMask(cornerRadius: cornerRadius)
-        layer?.cornerCurve = .circular
+        layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
         layer?.cornerRadius = cornerRadius
 
         tint.wantsLayer = true
+        tint.layer?.cornerRadius = cornerRadius
+        tint.layer?.cornerCurve = .continuous
+        tint.layer?.masksToBounds = true
         tint.translatesAutoresizingMaskIntoConstraints = false
         content.focusRingType = .none
-        content.wantsLayer = true
-        content.layer?.backgroundColor = NSColor.clear.cgColor
         content.translatesAutoresizingMaskIntoConstraints = false
         addSubview(tint)
         addSubview(content)
+        addSubview(rim)
         NSLayoutConstraint.activate([
             tint.leadingAnchor.constraint(equalTo: leadingAnchor),
             tint.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -123,6 +377,10 @@ final class FrostedPlateView: NSVisualEffectView {
             content.trailingAnchor.constraint(equalTo: trailingAnchor),
             content.topAnchor.constraint(equalTo: topAnchor),
             content.bottomAnchor.constraint(equalTo: bottomAnchor),
+            rim.leadingAnchor.constraint(equalTo: leadingAnchor),
+            rim.trailingAnchor.constraint(equalTo: trailingAnchor),
+            rim.topAnchor.constraint(equalTo: topAnchor),
+            rim.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
         applyChrome()
         displayObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -162,22 +420,24 @@ final class FrostedPlateView: NSVisualEffectView {
             state = .active
             tint.layer?.backgroundColor = NSColor.black.withAlphaComponent(dark ? 0.16 : 0.03).cgColor
         }
-        layer?.borderWidth = 1
-        layer?.borderColor = NSColor.white.withAlphaComponent(dark ? 0.20 : 0.45).cgColor
+        layer?.borderWidth = 0
+        rim.applyRim()
     }
 }
 
 /// Solid rounded plate when the user turns on Reduce Transparency.
 @MainActor
 final class OpaquePlateView: NSView {
+    private let cornerRadius: CGFloat
+
     init(content: NSView, cornerRadius: CGFloat) {
+        self.cornerRadius = cornerRadius
         super.init(frame: .zero)
         wantsLayer = true
+        clipsToBounds = true
         layer?.cornerRadius = cornerRadius
         layer?.masksToBounds = true
-        if #available(macOS 10.15, *) {
-            layer?.cornerCurve = .continuous
-        }
+        layer?.cornerCurve = .continuous
         content.focusRingType = .none
         content.translatesAutoresizingMaskIntoConstraints = false
         addSubview(content)
@@ -193,6 +453,13 @@ final class OpaquePlateView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
+    override func layout() {
+        super.layout()
+        layer?.cornerRadius = cornerRadius
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         applyFill()
@@ -200,6 +467,9 @@ final class OpaquePlateView: NSView {
 
     private func applyFill() {
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        layer?.cornerRadius = cornerRadius
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
         layer?.backgroundColor = (dark
             ? NSColor(white: 0.14, alpha: 1)
             : NSColor(white: 0.96, alpha: 1)).cgColor

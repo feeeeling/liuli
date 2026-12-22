@@ -10,10 +10,12 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
     private let state: AppState
     private let history: ClipboardHistory
     private let settings: () -> Void
-    private var panel: ClipboardPanel?
+    private var panel: FloatingGlassPanel?
     private var previousApp: NSRunningApplication?
     private weak var previousWindow: NSWindow?
     private var keyMonitor: Any?
+
+    var windowForTesting: NSPanel? { panel }
 
     private static let copyOnlyBundlePrefixes = [
         "com.apple.terminal",
@@ -58,32 +60,59 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         }
     }
 
-    private func ensurePanel() -> ClipboardPanel {
+    @discardableResult
+    func ensurePanelForTesting() -> FloatingGlassPanel {
+        ensurePanel()
+    }
+
+    func applyFitForTesting() {
+        fit()
+    }
+
+    private func ensurePanel() -> FloatingGlassPanel {
         if let panel { return panel }
-        let panel = ClipboardPanel(contentRect: NSRect(x: 0, y: 0, width: 480, height: 260),
-            styleMask: [.borderless, .fullSizeContentView, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.delegate = self; panel.isFloatingPanel = true; panel.level = .floating
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-        GlassChrome.configurePanel(panel)
-        panel.hidesOnDeactivate = false; panel.sharingType = .none
-        let root = ClipboardHistoryView(state: state, history: history) { [weak self] in self?.hide(restore: false); self?.settings() }
-        let host = NSHostingView(rootView: root); host.sizingOptions = []; host.safeAreaRegions = []
-        panel.contentView = GlassChrome.wrap(host, cornerRadius: LiuliTheme.panelRadius)
+        let panel = GlassChrome.makePanel(
+            kind: .clipboardHistory,
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: 260),
+            level: .floating,
+            allowKey: true,
+            locksSize: true,
+            movableByBackground: true,
+            sharingType: .none
+        )
+        panel.delegate = self
+        let root = ClipboardHistoryView(state: state, history: history) { [weak self] in
+            self?.hide(restore: false)
+            self?.settings()
+        }
+        GlassChrome.installContent(root, into: panel, cornerRadius: LiuliTheme.panelRadius)
         self.panel = panel
         return panel
     }
 
     private func toggle() {
         if history.isVisible { hide(); return }
-        previousApp = NSWorkspace.shared.frontmostApplication
-        previousWindow = NSApp.keyWindow
+        let myPID = ProcessInfo.processInfo.processIdentifier
+        if let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != myPID {
+            previousApp = front
+            previousWindow = nil
+        } else {
+            previousWindow = NSApp.keyWindow
+        }
         let panel = ensurePanel()
         history.prepareToShow()
         let mouse = NSEvent.mouseLocation
         let visible = (NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
-        panel.setFrameOrigin(NSPoint(x: min(max(mouse.x + 12, visible.minX + 12), visible.maxX - panel.frame.width - 12),
-            y: min(max(mouse.y - panel.frame.height - 12, visible.minY + 12), visible.maxY - panel.frame.height - 12)))
-        fit(); NSApp.activate(ignoringOtherApps: true); panel.makeKeyAndOrderFront(nil)
+        let width = min(CGFloat(480), visible.width - 24)
+        let height = min(CGFloat(124 + max(1, min(history.records.count, 7)) * 64), 520, visible.height - 24)
+        let origin = NSPoint(
+            x: min(max(mouse.x + 12, visible.minX + 12), visible.maxX - width - 12),
+            y: min(max(mouse.y - height - 12, visible.minY + 12), visible.maxY - height - 12)
+        )
+        panel.applyProgrammaticFrame(NSRect(origin: origin, size: NSSize(width: width, height: height)), display: false)
+        panel.alphaValue = 1
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
     }
 
     private func fit() {
@@ -96,8 +125,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         frame.size = NSSize(width: width, height: height)
         frame.origin.y = max(visible.minY + 12, top - height)
         frame.origin.x = max(visible.minX + 12, min(frame.minX, visible.maxX - width - 12))
-        panel.setFrame(frame, display: true)
-        if panel.hasShadow { panel.invalidateShadow() }
+        panel.applyProgrammaticFrame(frame, display: true)
     }
 
     private func hide(restore: Bool = true) {
@@ -170,11 +198,6 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
     func windowDidResignKey(_ notification: Notification) { hide(restore: false) }
 }
 
-private final class ClipboardPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
-}
-
 private struct ClipboardHistoryView: View {
     var state: AppState
     @Bindable var history: ClipboardHistory
@@ -186,15 +209,24 @@ private struct ClipboardHistoryView: View {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("搜索复制记录…", text: $history.query)
-                    .textFieldStyle(.plain).focused($searchFocused)
+                    .textFieldStyle(.plain)
+                    .focusEffectDisabled()
+                    .focused($searchFocused)
                     .onSubmit { Task { await history.copySelected() } }
                     .disabled(history.usingRecord)
-                Button("Esc") { history.dismiss() }.buttonStyle(.plain).font(.caption2).foregroundStyle(.tertiary)
-            }.padding(16)
-            Divider().opacity(0.4)
+                Button("Esc") { history.dismiss() }
+                    .buttonStyle(.plain)
+                    .focusEffectDisabled()
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(16)
+            Divider().opacity(0.35).padding(.horizontal, 12)
             if history.records.isEmpty {
                 Text(history.query.isEmpty ? "复制文字或图片后，会出现在这里" : "没有匹配的记录")
-                    .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
@@ -202,18 +234,34 @@ private struct ClipboardHistoryView: View {
                             ForEach(Array(history.records.enumerated()), id: \.element.id) { index, record in
                                 row(record, index: index).id(record.id)
                             }
-                        }.padding(6)
-                    }.scrollIndicators(.never)
-                        .onChange(of: history.selectedID) { _, id in if let id { proxy.scrollTo(id, anchor: nil) } }
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                    }
+                    .scrollIndicators(.never)
+                    .scrollContentBackground(.hidden)
+                    .clipped()
+                    .onChange(of: history.selectedID) { _, id in
+                        if let id { proxy.scrollTo(id, anchor: nil) }
+                    }
                 }
             }
-            Divider().opacity(0.4)
+            Divider().opacity(0.35).padding(.horizontal, 12)
             HStack {
                 Text(history.status).lineLimit(2)
                 Spacer(minLength: 4)
-                Button(history.enabled ? "暂停记录" : "继续记录") { history.setEnabled(!history.enabled) }.buttonStyle(.plain)
-                Button(action: settings) { Image(systemName: "gearshape") }.buttonStyle(.plain).help("剪贴板设置")
-            }.font(.caption2).foregroundStyle(.secondary).padding(.horizontal, 14).padding(.top, 9)
+                Button(history.enabled ? "暂停记录" : "继续记录") { history.setEnabled(!history.enabled) }
+                    .buttonStyle(.plain)
+                    .focusEffectDisabled()
+                Button(action: settings) { Image(systemName: "gearshape") }
+                    .buttonStyle(.plain)
+                    .focusEffectDisabled()
+                    .help("剪贴板设置")
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 16)
+            .padding(.top, 9)
             HStack(spacing: 12) {
                 Text("↑↓ 选择")
                 Text(history.autoPaste ? "↵ 粘贴" : "↵ 复制")
@@ -221,8 +269,13 @@ private struct ClipboardHistoryView: View {
                 Text("⌘⌫ 删除")
                 Spacer()
             }
-            .font(.caption2).foregroundStyle(.tertiary).padding(.horizontal, 14).padding(.top, 4).padding(.bottom, 12)
+            .font(.caption2)
+            .foregroundStyle(.tertiary)
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .padding(.bottom, 12)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear { searchFocused = true }
         .onChange(of: history.isVisible) { _, visible in if visible { searchFocused = true } }
     }

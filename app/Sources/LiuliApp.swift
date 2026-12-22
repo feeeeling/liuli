@@ -43,6 +43,11 @@ enum EntryPoint {
             UISmokeVerifier.run(outputDirectoryPath: outPath)
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--verify-corners" {
+            let outPath = CommandLine.arguments.dropFirst(2).first
+            UISmokeVerifier.runHeadlessCornerVerification(outputDirectoryPath: outPath)
+            return
+        }
         LiuliApp.main()
     }
 }

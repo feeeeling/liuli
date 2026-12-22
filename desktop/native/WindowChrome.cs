@@ -38,11 +38,13 @@ internal static class WindowChrome {
                 if (!GetWindowRect(hwnd, out rect)) continue;
                 uint dpi = GetDpiForWindow(hwnd);
                 int diameter = (int)Math.Round(Math.Max(0, Math.Min(48, request.radius)) * Math.Max(96, dpi) / 96 * 2);
-                // Disable the separate DWM non-client outline. The card owns its border.
+                // Disable the separate DWM non-client outline while keeping full-client DWM
+                // sheet-of-glass alpha (-1 margins) intact so Chromium's antialiased rounded corners
+                // remain per-pixel transparent instead of rendering opaque corner wedges.
                 Attribute(hwnd, 2, 1); // DWMWA_NCRENDERING_POLICY / DWMNCRP_DISABLED
                 Attribute(hwnd, 33, 1); // DWMWA_WINDOW_CORNER_PREFERENCE / DONOTROUND
                 Attribute(hwnd, 34, unchecked((int)0xFFFFFFFE)); // DWMWA_BORDER_COLOR / NONE
-                var margins = new MARGINS();
+                var margins = new MARGINS { left = -1, right = -1, top = -1, bottom = -1 };
                 DwmExtendFrameIntoClientArea(hwnd, ref margins);
                 var region = CreateRoundRectRgn(0, 0, rect.right - rect.left + 1, rect.bottom - rect.top + 1, diameter, diameter);
                 int width = rect.right - rect.left, height = rect.bottom - rect.top;
