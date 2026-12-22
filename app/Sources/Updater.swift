@@ -18,6 +18,7 @@ final class AppUpdater {
     }
 
     var phase: Phase = .idle
+    var downloadProgress: Double = 0
     var statusMessage: String
     var onError: ((String) -> Void)?
 
@@ -27,7 +28,7 @@ final class AppUpdater {
     private var lastCheckedAt: Date?
 
     init() {
-        let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.5.4"
+        let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.5.5"
         self.currentVersionString = version
         self.repo = ProcessInfo.processInfo.environment["LIULI_REPO"] ?? "feeeeling/liuli"
         self.statusMessage = "当前版本 v\(version)"
@@ -89,7 +90,7 @@ final class AppUpdater {
         Task { await checkForUpdates(silent: true) }
     }
 
-    private static func makeProxySession() -> URLSession? {
+    private static nonisolated func makeProxySession(delegate: URLSessionDelegate? = nil) -> URLSession? {
         guard let raw = ProxyDiscovery.environment()["HTTPS_PROXY"] ?? ProxyDiscovery.environment()["HTTP_PROXY"],
               let proxyURL = URL(string: raw),
               let host = proxyURL.host,
@@ -104,28 +105,69 @@ final class AppUpdater {
             "HTTPSProxy": host,
             "HTTPSPort": port,
         ]
-        return URLSession(configuration: cfg)
+        return URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
     }
 
     private func fetchData(_ request: URLRequest) async throws -> (Data, URLResponse) {
-        do {
-            return try await URLSession.shared.data(for: request)
-        } catch {
-            if let proxySession = Self.makeProxySession() {
+        if let proxySession = Self.makeProxySession() {
+            defer { proxySession.finishTasksAndInvalidate() }
+            do {
                 return try await proxySession.data(for: request)
+            } catch {
+                // Fall back to direct/system session below
             }
-            throw error
         }
+        return try await URLSession.shared.data(for: request)
     }
 
-    private func downloadFile(_ request: URLRequest) async throws -> (URL, URLResponse) {
-        do {
-            return try await URLSession.shared.download(for: request)
-        } catch {
-            if let proxySession = Self.makeProxySession() {
-                return try await proxySession.download(for: request)
+    private func downloadFile(
+        _ request: URLRequest,
+        expectedBytes: Int64,
+        onProgress: @escaping @MainActor @Sendable (Double) -> Void
+    ) async throws -> (URL, URLResponse) {
+        if ProxyDiscovery.environment()["HTTPS_PROXY"] != nil || ProxyDiscovery.environment()["HTTP_PROXY"] != nil {
+            do {
+                return try await Self.performStreamingDownload(
+                    request: request,
+                    expectedBytes: expectedBytes,
+                    useDetectedProxy: true,
+                    onProgress: onProgress
+                )
+            } catch {
+                // Fall back to direct URLSession if local proxy fails
             }
-            throw error
+        }
+        return try await Self.performStreamingDownload(
+            request: request,
+            expectedBytes: expectedBytes,
+            useDetectedProxy: false,
+            onProgress: onProgress
+        )
+    }
+
+    private static nonisolated func performStreamingDownload(
+        request: URLRequest,
+        expectedBytes: Int64,
+        useDetectedProxy: Bool,
+        onProgress: @escaping @MainActor @Sendable (Double) -> Void
+    ) async throws -> (URL, URLResponse) {
+        try await withCheckedThrowingContinuation { continuation in
+            let delegate = StreamingDownloadDelegate(
+                fallbackExpectedBytes: expectedBytes,
+                onProgress: onProgress,
+                completion: { result in
+                    continuation.resume(with: result)
+                }
+            )
+            let session: URLSession
+            if useDetectedProxy, let proxied = makeProxySession(delegate: delegate) {
+                session = proxied
+            } else {
+                session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+            }
+            delegate.attach(session: session)
+            let task = session.downloadTask(with: request)
+            task.resume()
         }
     }
 
@@ -156,7 +198,7 @@ final class AppUpdater {
             }
             let release = try ReleaseDescriptor.parse(gitHubReleaseData: data)
             lastCheckedAt = Date()
-            let current = SemanticVersion(currentVersionString) ?? SemanticVersion("0.5.4")!
+            let current = SemanticVersion(currentVersionString) ?? SemanticVersion("0.5.5")!
             if release.version > current {
                 lastDetectedRelease = release
                 phase = .available(release)
@@ -222,7 +264,8 @@ final class AppUpdater {
             try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
 
             phase = .downloading
-            statusMessage = "正在下载校验清单与 v\(release.version) 安装包…"
+            downloadProgress = 0.02
+            statusMessage = "正在下载 v\(release.version)（0%）…"
 
             var sumsReq = URLRequest(url: sumsAsset.downloadURL)
             sumsReq.timeoutInterval = 30
@@ -236,12 +279,24 @@ final class AppUpdater {
                 )
             }
             let manifestText = String(data: sumsData, encoding: .utf8) ?? ""
+            downloadProgress = max(downloadProgress, 0.04)
 
             var zipReq = URLRequest(url: zipAsset.downloadURL)
             zipReq.timeoutInterval = 300
             zipReq.setValue("Liuli-Updater/\(currentVersionString)", forHTTPHeaderField: "User-Agent")
-            let (downloadedTempURL, zipResp) = try await downloadFile(zipReq)
+            let releaseVersionText = release.version.description
+            let (downloadedTempURL, zipResp) = try await downloadFile(
+                zipReq,
+                expectedBytes: zipAsset.size
+            ) { [weak self] fraction in
+                guard let self, self.phase == .downloading else { return }
+                let clamped = min(1.0, max(0.04, fraction))
+                self.downloadProgress = clamped
+                let pct = Int((clamped * 100).rounded())
+                self.statusMessage = "正在下载 v\(releaseVersionText)（\(pct)%）…"
+            }
             if let http = zipResp as? HTTPURLResponse, !(200 ... 299).contains(http.statusCode) {
+                try? FileManager.default.removeItem(at: downloadedTempURL)
                 throw NSError(
                     domain: "LiuliUpdater",
                     code: http.statusCode,
@@ -253,8 +308,9 @@ final class AppUpdater {
             let zipURL = workDir.appendingPathComponent(safeName.isEmpty ? "Liuli-macos.zip" : safeName)
             try FileManager.default.moveItem(at: downloadedTempURL, to: zipURL)
 
+            downloadProgress = 1.0
             phase = .verifying
-            statusMessage = "正在校验 SHA-256 并解压重签（保留系统权限）…"
+            statusMessage = "下载完成，正在校验 SHA-256 并重签安装…"
 
             let extractedAppURL = try await Task.detached(priority: .userInitiated) { () throws -> URL in
                 _ = try SHA256Manifest.verify(
@@ -307,6 +363,7 @@ final class AppUpdater {
             relaunchInstalledApp(at: targetAppURL)
         } catch {
             try? FileManager.default.removeItem(at: workDir)
+            downloadProgress = 0
             phase = .failed(error.localizedDescription)
             statusMessage = error.localizedDescription
             onError?(error.localizedDescription)
@@ -335,5 +392,109 @@ final class AppUpdater {
         task.standardError = FileHandle.nullDevice
         try? task.run()
         NSApp.terminate(nil)
+    }
+}
+
+private final class StreamingDownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private let fallbackExpectedBytes: Int64
+    private let onProgress: @MainActor @Sendable (Double) -> Void
+    private let lock = NSLock()
+    private var completion: ((Result<(URL, URLResponse), Error>) -> Void)?
+    private weak var session: URLSession?
+    private var downloadedFileURL: URL?
+    private var lastReportedFraction: Double = 0
+    private var lastReportedTime: CFAbsoluteTime = 0
+
+    init(
+        fallbackExpectedBytes: Int64,
+        onProgress: @escaping @MainActor @Sendable (Double) -> Void,
+        completion: @escaping (Result<(URL, URLResponse), Error>) -> Void
+    ) {
+        self.fallbackExpectedBytes = fallbackExpectedBytes
+        self.onProgress = onProgress
+        self.completion = completion
+    }
+
+    func attach(session: URLSession) {
+        lock.lock()
+        self.session = session
+        lock.unlock()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        let expected = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : fallbackExpectedBytes
+        guard expected > 0 else { return }
+        let fraction = min(0.99, max(0.0, Double(totalBytesWritten) / Double(expected)))
+        let now = CFAbsoluteTimeGetCurrent()
+        lock.lock()
+        let shouldEmit = (fraction - lastReportedFraction >= 0.005) || (now - lastReportedTime >= 0.03)
+        if shouldEmit {
+            lastReportedFraction = fraction
+            lastReportedTime = now
+        }
+        lock.unlock()
+        if shouldEmit {
+            let emit = onProgress
+            Task { @MainActor in emit(fraction) }
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didFinishDownloadingTo location: URL
+    ) {
+        let staged = FileManager.default.temporaryDirectory
+            .appendingPathComponent("liuli-dl-\(UUID().uuidString).zip")
+        do {
+            try FileManager.default.moveItem(at: location, to: staged)
+            lock.lock()
+            downloadedFileURL = staged
+            lock.unlock()
+            let emit = onProgress
+            Task { @MainActor in emit(1.0) }
+        } catch {
+            finish(with: .failure(error))
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error {
+            lock.lock()
+            let staged = downloadedFileURL
+            downloadedFileURL = nil
+            lock.unlock()
+            if let staged {
+                try? FileManager.default.removeItem(at: staged)
+            }
+            finish(with: .failure(error))
+            return
+        }
+        lock.lock()
+        let staged = downloadedFileURL
+        downloadedFileURL = nil
+        lock.unlock()
+        guard let staged, let response = task.response else {
+            finish(with: .failure(UpdateVerificationError.invalidReleasePayload))
+            return
+        }
+        finish(with: .success((staged, response)))
+    }
+
+    private func finish(with result: Result<(URL, URLResponse), Error>) {
+        lock.lock()
+        let cb = completion
+        completion = nil
+        let s = session
+        session = nil
+        lock.unlock()
+        s?.finishTasksAndInvalidate()
+        cb?(result)
     }
 }

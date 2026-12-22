@@ -204,6 +204,10 @@ private struct GeneralSettingsTab: View {
                         .disabled(state.updater.isBusy)
                     }
                 }
+                if state.updater.phase == .downloading {
+                    ProgressView(value: min(1.0, max(0.0, state.updater.downloadProgress)))
+                        .progressViewStyle(.linear)
+                }
                 if let release = state.updater.availableRelease, !release.notesSummary.isEmpty {
                     Text(release.notesSummary)
                         .font(.caption)

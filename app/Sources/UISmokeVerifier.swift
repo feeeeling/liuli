@@ -275,9 +275,24 @@ enum UISmokeVerifier {
         """#.data(using: .utf8)!
         if let mockRelease = try? ReleaseDescriptor.parse(gitHubReleaseData: mockReleaseJSON) {
             state.updater.phase = .available(mockRelease)
-            pump(0.08)
-            recordSample("upgrade-pill-appeared")
+            pump(0.06)
+            recordSample("upgrade-badge-available")
             saveSnapshot("06-upgrade-pill-preview.png")
+
+            // Exercise circular download progress ring (0% -> 58% -> 100%) -> installing badge with 0.0pt drift
+            state.updater.phase = .downloading
+            state.updater.downloadProgress = 0.58
+            pump(0.06)
+            recordSample("upgrade-ring-downloading-58")
+            saveSnapshot("06b-upgrade-ring-downloading.png")
+
+            state.updater.downloadProgress = 1.0
+            state.updater.phase = .installing
+            pump(0.06)
+            recordSample("upgrade-ring-installing")
+            saveSnapshot("06c-upgrade-ring-installing.png")
+
+            state.updater.downloadProgress = 0
             state.updater.phase = .idle
         }
 

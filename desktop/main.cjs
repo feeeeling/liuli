@@ -8,6 +8,7 @@ const {
   globalShortcut,
   ipcMain,
   nativeImage,
+  net,
   shell,
   screen,
   utilityProcess,
@@ -1158,6 +1159,7 @@ else {
         currentVersion: app.getVersion(),
         isPackaged: app.isPackaged,
         exePath: process.execPath,
+        fetchImpl: typeof net?.fetch === "function" ? (url, init) => net.fetch(url, init) : globalThis.fetch,
         quitApp: () => app.quit(),
         onChange: (status) => broadcast("updater", status),
       });

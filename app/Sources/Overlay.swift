@@ -1044,32 +1044,30 @@ struct OverlayView: View {
 
     @ViewBuilder
     private var panelUpgradeButton: some View {
-        if state.updater.isInstallingUpdate {
-            ZStack {
-                Circle()
-                    .fill(Color.accentColor.opacity(0.85))
-                ProgressView()
-                    .controlSize(.mini)
-                    .scaleEffect(0.55)
-                    .colorScheme(.dark)
-            }
-            .frame(width: 16, height: 16)
-            .help(state.updater.statusMessage)
-        } else if let release = state.updater.availableRelease {
-            Button {
-                Task { await state.updater.installUpdate() }
-            } label: {
-                ZStack {
-                    Circle()
-                        .fill(Color.accentColor)
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(.white)
+        switch state.updater.phase {
+        case .downloading:
+            UpgradeProgressRingBadge(progress: state.updater.downloadProgress)
+                .help(state.updater.statusMessage)
+        case .verifying, .installing:
+            UpgradeInstallingBadge()
+                .help(state.updater.statusMessage)
+        default:
+            if let release = state.updater.availableRelease {
+                Button {
+                    Task { await state.updater.installUpdate() }
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(Color.accentColor)
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                    .frame(width: 16, height: 16)
                 }
-                .frame(width: 16, height: 16)
+                .buttonStyle(.plain)
+                .help("升级到 v\(release.version.description)")
             }
-            .buttonStyle(.plain)
-            .help("升级到 v\(release.version.description)")
         }
     }
 
@@ -1203,6 +1201,58 @@ private struct GlassScrollView<Content: View>: View {
             guard abs(height - contentHeight) > 1 else { return }
             contentHeight = height
         }
+    }
+}
+
+private struct UpgradeProgressRingBadge: View {
+    var progress: Double
+
+    var body: some View {
+        let clamped = min(1.0, max(0.05, progress))
+        ZStack {
+            Circle()
+                .inset(by: 1)
+                .stroke(Color.accentColor.opacity(0.22), lineWidth: 2.0)
+            Circle()
+                .inset(by: 1)
+                .trim(from: 0, to: clamped)
+                .stroke(
+                    Color.accentColor,
+                    style: StrokeStyle(lineWidth: 2.0, lineCap: .round)
+                )
+                .rotationEffect(.degrees(-90))
+                .animation(.linear(duration: 0.08), value: clamped)
+            Image(systemName: "arrow.down")
+                .font(.system(size: 7.5, weight: .bold))
+                .foregroundStyle(Color.accentColor)
+        }
+        .frame(width: 16, height: 16)
+    }
+}
+
+private struct UpgradeInstallingBadge: View {
+    @State private var spinning = false
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .inset(by: 1)
+                .stroke(Color.accentColor.opacity(0.24), lineWidth: 2.0)
+            Circle()
+                .inset(by: 1)
+                .trim(from: 0, to: 0.72)
+                .stroke(
+                    Color.accentColor,
+                    style: StrokeStyle(lineWidth: 2.0, lineCap: .round)
+                )
+                .rotationEffect(.degrees(spinning ? 270 : -90))
+                .animation(.linear(duration: 0.75).repeatForever(autoreverses: false), value: spinning)
+            Image(systemName: "checkmark")
+                .font(.system(size: 7.0, weight: .bold))
+                .foregroundStyle(Color.accentColor)
+        }
+        .frame(width: 16, height: 16)
+        .onAppear { spinning = true }
     }
 }
 

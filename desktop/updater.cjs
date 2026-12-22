@@ -465,8 +465,8 @@ class DesktopUpdater {
       }
       this.setStatus({
         phase: "downloading",
-        message: `正在下载校验清单与 v${release.version} 安装包…`,
-        progress: 5,
+        message: `正在下载 v${release.version}（0%）…`,
+        progress: 2,
       });
 
       const sumsRes = await this.fetchImpl(release.sumsAsset.url, {
@@ -477,6 +477,11 @@ class DesktopUpdater {
         throw new Error(`下载 SHA256SUMS.txt 失败（HTTP ${sumsRes.status}）`);
       }
       const manifestText = await sumsRes.text();
+      this.setStatus({
+        phase: "downloading",
+        message: `正在下载 v${release.version}（4%）…`,
+        progress: 4,
+      });
 
       const zipRes = await this.fetchImpl(release.zipAsset.url, {
         headers: { "User-Agent": `Liuli-Updater/${this.currentVersion}` },
@@ -488,6 +493,7 @@ class DesktopUpdater {
 
       const totalBytes = Number(zipRes.headers?.get?.("content-length")) || release.zipAsset.size || 0;
       let downloaded = 0;
+      let lastReportedPct = 4;
       const writer = createWriteStream(zipPath);
       if (typeof zipRes.body.getReader === "function") {
         const reader = zipRes.body.getReader();
@@ -501,12 +507,15 @@ class DesktopUpdater {
               await new Promise((resolve) => writer.once("drain", resolve));
             }
             if (totalBytes > 0) {
-              const pct = Math.min(90, Math.max(5, Math.round((downloaded / totalBytes) * 90)));
-              this.setStatus({
-                phase: "downloading",
-                progress: pct,
-                message: `正在下载 v${release.version}（${Math.round(pct)}%）…`,
-              });
+              const pct = Math.min(99, Math.max(4, Math.round((downloaded / totalBytes) * 100)));
+              if (pct !== lastReportedPct) {
+                lastReportedPct = pct;
+                this.setStatus({
+                  phase: "downloading",
+                  progress: pct,
+                  message: `正在下载 v${release.version}（${pct}%）…`,
+                });
+              }
             }
           }
         } finally {
@@ -520,8 +529,8 @@ class DesktopUpdater {
 
       this.setStatus({
         phase: "verifying",
-        progress: 94,
-        message: "正在校验 SHA-256 签名与安装包完整性…",
+        progress: 100,
+        message: "下载完成，正在校验 SHA-256 并准备安装…",
       });
       await verifyAssetSha256(zipPath, release.zipAsset.name, manifestText);
 

@@ -1186,13 +1186,29 @@ api.onChanged(() => void refresh());
 function applyUpdater(status) {
   const btn = $("panel-upgrade");
   if (!btn || !status) return;
-  const installing = ["downloading", "verifying", "ready-to-restart"].includes(status.phase);
-  if (installing) {
+  const ringBar = $("upgrade-ring-bar");
+  const circumference = 40.84;
+  if (status.phase === "downloading") {
+    const pct = Math.min(100, Math.max(5, Number(status.progress) || 5));
     btn.hidden = false;
     btn.disabled = true;
-    btn.title = status.message || "正在升级琉璃";
+    btn.classList.add("is-downloading");
+    btn.classList.remove("is-installing");
+    if (ringBar) ringBar.setAttribute("stroke-dashoffset", (circumference * (1 - pct / 100)).toFixed(2));
+    btn.title = status.message || `正在下载（${Math.round(pct)}%）…`;
     return;
   }
+  if (status.phase === "verifying" || status.phase === "ready-to-restart") {
+    btn.hidden = false;
+    btn.disabled = true;
+    btn.classList.remove("is-downloading");
+    btn.classList.add("is-installing");
+    if (ringBar) ringBar.setAttribute("stroke-dashoffset", "11.4");
+    btn.title = status.message || "正在安装并重启琉璃…";
+    return;
+  }
+  btn.classList.remove("is-downloading", "is-installing");
+  if (ringBar) ringBar.setAttribute("stroke-dashoffset", String(circumference));
   if (status.hasUpdate && status.latestVersion) {
     btn.hidden = false;
     btn.disabled = false;

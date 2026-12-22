@@ -181,12 +181,14 @@ test("DesktopUpdater verifies SHA-256, prepares atomic swap on valid update, and
     assert.deepEqual(remainingAfterTamper, []);
 
     // 2. Authentic download must pass SHA-256, validate extracted bundle, write swap script, and quit
+    const validStatuses = [];
     const validUpdater = new DesktopUpdater({
       currentVersion: "0.4.5",
       arch: "x64",
       isPackaged: true,
       exePath,
       pid: 12345,
+      onChange: (s) => validStatuses.push(s),
       fetchImpl: async (url) => {
         if (url.endsWith("/releases/latest")) {
           return new Response(JSON.stringify(releasePayload), { status: 200 });
@@ -216,6 +218,9 @@ test("DesktopUpdater verifies SHA-256, prepares atomic swap on valid update, and
 
     const okRes = await validUpdater.installUpdate();
     assert.equal(okRes.phase, "ready-to-restart");
+    assert.equal(okRes.progress, 100);
+    assert.ok(validStatuses.some((s) => s.phase === "downloading" && s.progress > 0 && s.progress < 100));
+    assert.ok(validStatuses.some((s) => s.phase === "verifying" && s.progress === 100));
     assert.ok(spawnedScript && spawnedScript.endsWith("apply-update.ps1"));
     assert.equal(quitCalled, true);
     const writtenScript = await fs.readFile(spawnedScript, "utf8");

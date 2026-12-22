@@ -467,12 +467,17 @@ api.onCommand((command) => {
 function renderUpdater(status) {
   if (!status) return;
   latestUpdaterStatus = status;
-  $("update-state").textContent = status.message || `当前版本 v${status.currentVersion || "0.5.4"}`;
+  $("update-state").textContent = status.message || `当前版本 v${status.currentVersion || "0.5.5"}`;
   const working = ["checking", "downloading", "verifying", "ready-to-restart"].includes(status.phase);
   const canInstall = status.phase === "available" || (status.phase === "error" && Boolean(status.hasUpdate));
   $("check-update").disabled = working;
   $("install-update").hidden = !canInstall;
   $("install-update").disabled = working;
+  const prog = $("update-progress");
+  if (prog) {
+    prog.hidden = status.phase !== "downloading";
+    prog.value = Math.min(100, Math.max(0, Number(status.progress) || 0));
+  }
   $("update-notes").textContent = status.notes || "";
   $("update-notes").hidden = !status.notes || !canInstall;
   $("update-link-row").hidden = !status.releaseUrl || !["available", "error"].includes(status.phase);
