@@ -915,6 +915,7 @@ function resizeSource() {
 
 function setMode(value) {
   mode = value;
+  if (!busy) lockedStreamWidth = null;
   renderAsLatex = value === "latex";
   $("panel").classList.toggle("latex-view", value === "latex");
   $("panel").classList.toggle("ocr-view", value === "ocr");
@@ -938,6 +939,7 @@ function capturedSource(value) {
 function setImage(value) {
   if (!value) return;
   fitContent();
+  if (!busy) lockedStreamWidth = null;
   image = value;
   document.querySelector(".source-section").classList.toggle(
     "image-only",
@@ -946,6 +948,7 @@ function setImage(value) {
   $("image-preview").src = `data:${value.mimeType};base64,${value.imageBase64}`;
   $("image-area").hidden = false;
   if (mode === "translate") setMode("ocr-translate");
+  scheduleFit();
 }
 
 let formulaTimer;
@@ -1049,6 +1052,7 @@ async function run(action = "task", text, options = {}) {
   responseElement.classList.add("streaming-response");
   $("result").scrollTop = $("result").scrollHeight;
   updateControls();
+  scheduleFit();
 
   const wikiCfg = activeWikiConfig();
   const wantVocab =
@@ -1381,10 +1385,12 @@ async function pasteImage() {
 
 $("remove-image").addEventListener("click", () => {
   fitContent();
+  if (!busy) lockedStreamWidth = null;
   image = undefined;
   document.querySelector(".source-section").classList.remove("image-only");
   $("image-area").hidden = true;
   $("image-preview").removeAttribute("src");
+  scheduleFit();
 });
 
 function clearSource() {
@@ -1662,12 +1668,46 @@ function flushDrag() {
     });
   return resizeWrite;
 }
+let lastHandleTap = { handle: null, time: 0, x: 0, y: 0 };
+let activeTapStart = null;
+
+function triggerManualSizeReset() {
+  resizePointer = undefined;
+  resizeGeneration++;
+  cancelAnimationFrame(resizeFrame);
+  resizeFrame = undefined;
+  resizePoint = undefined;
+  $("panel").classList.remove("moving");
+  resizeWrite = resizeWrite
+    .then(async () => {
+      fitContent();
+      $("panel").classList.remove("user-sized");
+      previousFitHeight = undefined;
+      previousFitWidth = undefined;
+      await api.resetPanelSize?.(computeSmartAutoWidth());
+      scheduleFit();
+    })
+    .catch(fail);
+}
+
 for (const handle of document.querySelectorAll("[data-resize], .panel-header")) {
   handle.addEventListener("pointerdown", (event) => {
     if (event.button !== 0) return;
     if (handle.classList.contains("panel-header") && event.target.closest("button")) return;
     event.preventDefault();
     hideVocabPopover();
+    const now = performance.now();
+    if (
+      lastHandleTap.handle === handle &&
+      now - lastHandleTap.time < 420 &&
+      Math.hypot(event.clientX - lastHandleTap.x, event.clientY - lastHandleTap.y) <= 10
+    ) {
+      lastHandleTap = { handle: null, time: 0, x: 0, y: 0 };
+      activeTapStart = null;
+      triggerManualSizeReset();
+      return;
+    }
+    activeTapStart = { handle, x: event.clientX, y: event.clientY, moved: false };
     resizePointer = event.pointerId;
     resizeGeneration++;
     handle.setPointerCapture(event.pointerId);
@@ -1677,12 +1717,24 @@ for (const handle of document.querySelectorAll("[data-resize], .panel-header")) 
     resizeWrite = api.beginPanelResize(edge, { x: event.screenX, y: event.screenY }).catch(fail);
   });
   handle.addEventListener("pointermove", (event) => {
+    if (activeTapStart && Math.hypot(event.clientX - activeTapStart.x, event.clientY - activeTapStart.y) > 5) {
+      activeTapStart.moved = true;
+    }
     if (resizePointer === event.pointerId) {
       resizePoint = { x: event.screenX, y: event.screenY };
       scheduleDrag();
     }
   });
   const end = async (event) => {
+    if (event.type === "pointerup" && activeTapStart && !activeTapStart.moved) {
+      lastHandleTap = {
+        handle: activeTapStart.handle,
+        time: performance.now(),
+        x: activeTapStart.x,
+        y: activeTapStart.y,
+      };
+    }
+    activeTapStart = null;
     if (resizePointer !== event.pointerId) return;
     const generation = resizeGeneration;
     resizePointer = undefined;
@@ -1702,16 +1754,8 @@ for (const handle of document.querySelectorAll("[data-resize], .panel-header")) 
   handle.addEventListener("dblclick", (event) => {
     if (handle.classList.contains("panel-header") && event.target.closest("button")) return;
     event.preventDefault();
-    resizeWrite = resizeWrite
-      .then(async () => {
-        fitContent();
-        $("panel").classList.remove("user-sized");
-        previousFitHeight = undefined;
-        previousFitWidth = undefined;
-        await api.resetPanelSize?.(computeSmartAutoWidth());
-        scheduleFit();
-      })
-      .catch(fail);
+    lastHandleTap = { handle: null, time: 0, x: 0, y: 0 };
+    triggerManualSizeReset();
   });
 }
 

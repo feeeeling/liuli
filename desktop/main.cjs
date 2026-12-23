@@ -788,7 +788,7 @@ function registerIPC() {
   handle(
     "panel-resize-reset",
     (nextAutoWidth) => {
-      if (panelGesture) return;
+      panelGesture = undefined;
       manualPanelSize = undefined;
       if (Number.isFinite(nextAutoWidth) && nextAutoWidth >= MIN_PANEL_WIDTH) {
         autoPanelWidth = Math.round(nextAutoWidth);
