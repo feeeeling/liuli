@@ -11,6 +11,8 @@ final class OverlayPanelController {
     private weak var previousWindow: NSWindow?
     private var visibilityToken = 0
     private var lastAutoHeight: CGFloat = 180
+    private var appliedSizingGeneration = -1
+    private var taskPeakHeight: CGFloat = 0
 
     var windowForTesting: NSPanel? { panel }
 
@@ -93,9 +95,12 @@ final class OverlayPanelController {
     func hide(restoreFocus: Bool = true) {
         visibilityToken += 1
         let token = visibilityToken
+        state.panelManualSize = nil
+        state.lockedStreamPanelWidth = nil
+        taskPeakHeight = 0
         guard let panel, panel.isVisible else { return }
         let canRestore = restoreFocus && NSApp.isActive && panel.isKeyWindow
-        panel.minSize = NSSize(width: 320, height: 140)
+        panel.minSize = NSSize(width: LiuliTheme.minPanelWidth, height: 140)
         if canRestore {
             panel.alphaValue = 0
             panel.orderOut(nil)
@@ -175,7 +180,7 @@ final class OverlayPanelController {
     private func resetToAutoSize() {
         state.panelLiveResizing = false
         state.panelManualSize = nil
-        state.persist()
+        taskPeakHeight = 0
         updateHostingSizing()
         if state.followUpOpen {
             openFollowUpLayout()
@@ -206,10 +211,24 @@ final class OverlayPanelController {
         guard !state.panelLiveResizing, !state.followUpOpen else { return }
         guard metric.size.width > 0, metric.size.height > 0 else { return }
         lastAutoHeight = metric.size.height
+        if appliedSizingGeneration != state.panelSizingGeneration {
+            appliedSizingGeneration = state.panelSizingGeneration
+            taskPeakHeight = 0
+        }
         guard state.panelManualSize == nil else { return }
-        // While primary translation streams, only grow downward so skeleton -> line-1 never bounces upward;
-        // once streaming finishes, settle to the exact content height.
-        resizePanel(to: metric.size.height, growOnly: metric.isStreaming)
+        // While primary translation streams, grow monotonically within the current task so skeleton -> line-1
+        // never bounces upward, while a brand-new task can still start from a compact height.
+        if metric.isStreaming {
+            taskPeakHeight = max(taskPeakHeight, metric.size.height)
+            resizePanel(to: taskPeakHeight, growOnly: false)
+        } else {
+            taskPeakHeight = 0
+            resizePanel(to: metric.size.height, growOnly: false)
+        }
+    }
+
+    private func targetAutoWidth(for visible: NSRect) -> CGFloat {
+        min(max(state.preferredAutoPanelWidth, LiuliTheme.minPanelWidth), max(LiuliTheme.minPanelWidth, visible.width - 24))
     }
 
     private func openFollowUpLayout() {
@@ -220,8 +239,8 @@ final class OverlayPanelController {
             ?? NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.visibleFrame, false) }?.visibleFrame
             ?? NSScreen.main?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
-        let cap = min(LiuliTheme.followUpPanelMaxHeight, screen.height - 24)
-        panel.minSize = NSSize(width: 320, height: min(300, cap))
+        let cap = LiuliTheme.followUpMaxHeight(for: screen.height)
+        panel.minSize = NSSize(width: LiuliTheme.minPanelWidth, height: min(300, cap))
         let targetHeight: CGFloat
         if let manual = state.panelManualSize {
             targetHeight = min(max(manual.height, 360), cap)
@@ -240,20 +259,22 @@ final class OverlayPanelController {
             ?? NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.visibleFrame, false) }?.visibleFrame
             ?? NSScreen.main?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
-        let width = state.panelManualSize != nil
-            ? max(panel.frame.width, 320)
-            : LiuliTheme.panelWidth
-        let cap = min(
-            state.followUpOpen ? LiuliTheme.followUpPanelMaxHeight : screen.height - 24,
-            screen.height - 24
-        )
+        let width: CGFloat
+        if let manual = state.panelManualSize {
+            width = min(max(manual.width, LiuliTheme.minPanelWidth), max(LiuliTheme.minPanelWidth, screen.width - 24))
+        } else {
+            width = targetAutoWidth(for: screen)
+        }
+        let cap = state.followUpOpen
+            ? LiuliTheme.followUpMaxHeight(for: screen.height)
+            : screen.height - 24
         let minH: CGFloat = state.followUpOpen ? min(300, cap) : 120
         var height = min(max(ceil(rawHeight), minH), cap)
         if growOnly {
             height = max(height, min(panel.frame.height, cap))
             height = min(height, cap)
         }
-        panel.minSize = NSSize(width: 320, height: state.followUpOpen ? min(300, cap) : 140)
+        panel.minSize = NSSize(width: LiuliTheme.minPanelWidth, height: state.followUpOpen ? min(300, cap) : 140)
         var frame = panel.frame
         let top = frame.height > 40 ? frame.maxY : NSEvent.mouseLocation.y + 12
         frame.size = NSSize(width: width, height: height)
@@ -275,16 +296,18 @@ final class OverlayPanelController {
         let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.visibleFrame, false) } ?? NSScreen.main
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
         var frame = panel.frame
+        let autoWidth = targetAutoWidth(for: visible)
         if let manual = state.panelManualSize {
             frame.size = NSSize(
-                width: min(max(manual.width, 320), max(320, visible.width - 24)),
+                width: min(max(manual.width, LiuliTheme.minPanelWidth), max(LiuliTheme.minPanelWidth, visible.width - 24)),
                 height: min(max(manual.height, 140), max(140, visible.height - 24))
             )
         } else if !state.followUpOpen {
             lastAutoHeight = 160
-            frame.size = NSSize(width: LiuliTheme.panelWidth, height: 160)
+            taskPeakHeight = 0
+            frame.size = NSSize(width: autoWidth, height: 160)
         } else if frame.width < 100 {
-            frame.size = NSSize(width: LiuliTheme.panelWidth, height: 460)
+            frame.size = NSSize(width: autoWidth, height: 460)
         }
         var origin = NSPoint(x: mouse.x + 18, y: mouse.y - frame.height - 12)
         origin.x = min(max(origin.x, visible.minX + 12), visible.maxX - frame.width - 12)
@@ -330,6 +353,12 @@ struct OverlayRoot: View {
         state.panelManualSize != nil || state.panelLiveResizing || state.followUpOpen
     }
 
+    private var targetAutoWidth: CGFloat {
+        let visibleWidth = (NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.visibleFrame, false) }
+            ?? NSScreen.main)?.visibleFrame.width ?? 1440
+        return min(max(state.preferredAutoPanelWidth, LiuliTheme.minPanelWidth), max(LiuliTheme.minPanelWidth, visibleWidth - 24))
+    }
+
     var body: some View {
         Group {
             if fillsWindow {
@@ -339,7 +368,7 @@ struct OverlayRoot: View {
             } else {
                 OverlayView()
                     .environment(state)
-                    .frame(width: LiuliTheme.panelWidth, alignment: .topLeading)
+                    .frame(width: targetAutoWidth, alignment: .topLeading)
                     .fixedSize(horizontal: false, vertical: true)
                     .background(
                         GeometryReader { geo in
@@ -396,8 +425,8 @@ struct OverlayView: View {
         }
         .padding(LiuliTheme.panelPadding)
         .frame(
-            minWidth: 320,
-            maxWidth: fillsWindow ? .infinity : LiuliTheme.panelWidth,
+            minWidth: LiuliTheme.minPanelWidth,
+            maxWidth: fillsWindow ? .infinity : state.preferredAutoPanelWidth,
             minHeight: fillsWindow ? 140 : nil,
             maxHeight: fillsWindow ? .infinity : nil,
             alignment: .topLeading
@@ -582,6 +611,13 @@ struct OverlayView: View {
             }
         }
         .frame(height: 22)
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) {
+            if state.panelManualSize != nil {
+                state.resetPanelSize()
+            }
+        }
+        .help(state.panelManualSize != nil ? "双击顶栏恢复智能面板尺寸" : "")
     }
 
     private func sectionTitle(
@@ -681,7 +717,7 @@ struct OverlayView: View {
                 .focusEffectDisabled()
                 .focused($sourceFocused)
                 .background(EditorChromeStripper())
-                .frame(minHeight: 48, maxHeight: 96)
+                .frame(minHeight: 48, maxHeight: sourceMaxHeight)
         }
         .onAppear {
             sourceFocused = true
@@ -710,7 +746,7 @@ struct OverlayView: View {
             } else if state.isRecognizingLocalOCR && state.sourceText.isEmpty {
                 SkeletonPlaceholderView(lines: 1)
             } else if !state.sourceText.isEmpty {
-                GlassScrollView(maxHeight: 96) {
+                GlassScrollView(maxHeight: sourceMaxHeight) {
                     sourceTextView
                 }
             }
@@ -1071,9 +1107,24 @@ struct OverlayView: View {
         }
     }
 
+    private var screenVisibleHeight: CGFloat {
+        (NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.visibleFrame, false) }
+            ?? NSScreen.main)?.visibleFrame.height ?? 900
+    }
+
+    private var sourceMaxHeight: CGFloat {
+        if let manual = state.panelManualSize {
+            return min(180, max(96, floor(manual.height * 0.28)))
+        }
+        return state.followUpOpen ? 120 : min(144, max(96, floor(screenVisibleHeight * 0.15)))
+    }
+
     private var resultMaxHeight: CGFloat {
-        if state.panelManualSize != nil { return 420 }
-        return state.followUpOpen ? 160 : 260
+        if let manual = state.panelManualSize {
+            return max(160, manual.height - (showsSource ? 190 : 110))
+        }
+        if state.followUpOpen { return 160 }
+        return min(420, max(260, floor(screenVisibleHeight * 0.42)))
     }
 
     private var languageMenu: some View {

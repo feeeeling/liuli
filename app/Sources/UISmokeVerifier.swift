@@ -470,11 +470,43 @@ enum UISmokeVerifier {
         history.isVisible = false
         clipPanel.orderOut(nil)
 
-        // Verify OverlayPanel and ClipboardPanel share identical styleMask & backing class
-        state.panelManualSize = nil
+        // Verify smart content-tiered auto-width invariants + session-only temporary manual size reset
+        let compactW = LiuliTheme.smartPanelWidth(sourceText: "ephemeral", mode: .translate)
+        let compactCJKW = LiuliTheme.smartPanelWidth(sourceText: "光学标定", mode: .translate)
+        let standardW = LiuliTheme.smartPanelWidth(sourceText: "The ephemeral nature of glass reflections makes optical calibration challenging.", mode: .translate)
+        let cjkSentenceW = LiuliTheme.smartPanelWidth(sourceText: "玻璃反射稍纵即逝的特性使得光学标定极具挑战性。", mode: .translate)
+        let wideW = LiuliTheme.smartPanelWidth(sourceText: String(repeating: "Precision thin-film optical calibration requires thermal compensation. ", count: 4), mode: .translate)
+        let latexW = LiuliTheme.smartPanelWidth(sourceText: "E=mc^2", mode: .latex)
+        let followUpW = LiuliTheme.smartPanelWidth(sourceText: "ephemeral", mode: .translate, followUpOpen: true)
+        guard compactW == LiuliTheme.compactPanelWidth,
+              compactCJKW == LiuliTheme.compactPanelWidth,
+              standardW == LiuliTheme.panelWidth,
+              cjkSentenceW == LiuliTheme.panelWidth,
+              wideW == LiuliTheme.widePanelWidth,
+              latexW == LiuliTheme.widePanelWidth,
+              followUpW == LiuliTheme.widePanelWidth
+        else {
+            fputs("FAIL: Smart panel width tiers unexpected: compact=\(compactW), compactCJK=\(compactCJKW), standard=\(standardW), cjkSentence=\(cjkSentenceW), wide=\(wideW), latex=\(latexW), followUp=\(followUpW)\n", stderr)
+            exit(1)
+        }
+        if state.panelManualSize != nil {
+            fputs("FAIL: AppState must start with nil panelManualSize (session-only manual resize)\n", stderr)
+            exit(1)
+        }
+        state.persistPanelSize(CGSize(width: 500, height: 360))
+        if UserDefaults.standard.object(forKey: "liuli.panelW") != nil || UserDefaults.standard.object(forKey: "liuli.panelH") != nil {
+            fputs("FAIL: Temporary session manual resize must not write liuli.panelW / liuli.panelH to UserDefaults\n", stderr)
+            exit(1)
+        }
+        state.hideIfAllowed(restoreFocus: false)
+        if state.panelManualSize != nil {
+            fputs("FAIL: Closing panel must clear temporary panelManualSize\n", stderr)
+            exit(1)
+        }
+
         let tempOverlay = GlassChrome.makePanel(
             kind: .translationOverlay,
-            contentRect: NSRect(x: -5000, y: -5000, width: 420, height: 220),
+            contentRect: NSRect(x: -5000, y: -5000, width: LiuliTheme.panelWidth, height: 220),
             allowKey: false,
             locksSize: false
         )

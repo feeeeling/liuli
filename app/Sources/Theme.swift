@@ -2,9 +2,54 @@ import AppKit
 import SwiftUI
 
 enum LiuliTheme {
-    static let panelWidth: CGFloat = 420
+    static let minPanelWidth: CGFloat = 320
+    static let compactPanelWidth: CGFloat = 348
+    static let panelWidth: CGFloat = 440
+    static let widePanelWidth: CGFloat = 540
     static let panelPadding: CGFloat = 16
     static let followUpPanelMaxHeight: CGFloat = 560
+
+    static func followUpMaxHeight(for screenHeight: CGFloat) -> CGFloat {
+        min(screenHeight - 24, min(620, max(500, floor(screenHeight * 0.62))))
+    }
+
+    static func smartPanelWidth(
+        sourceText: String,
+        resultText: String = "",
+        mode: TaskMode = .translate,
+        followUpOpen: Bool = false,
+        isEditingSource: Bool = false,
+        hasImage: Bool = false
+    ) -> CGFloat {
+        if followUpOpen || mode == .latex {
+            return widePanelWidth
+        }
+        let src = sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let res = resultText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let srcLines = src.isEmpty ? 0 : src.components(separatedBy: .newlines).count
+        let resLines = res.isEmpty ? 0 : res.components(separatedBy: .newlines).count
+        if src.count > 160 || srcLines >= 4 || res.count > 260 || resLines >= 6 {
+            return widePanelWidth
+        }
+        if !isEditingSource,
+           !hasImage,
+           mode == .translate,
+           !src.isEmpty,
+           srcLines <= 1,
+           src.rangeOfCharacter(from: .whitespacesAndNewlines) == nil
+        {
+            let hasCJK = src.unicodeScalars.contains { scalar in
+                (0x3040 ... 0x9FFF).contains(scalar.value)
+                    || (0xAC00 ... 0xD7AF).contains(scalar.value)
+                    || (0xF900 ... 0xFAFF).contains(scalar.value)
+            }
+            let maxCompactChars = hasCJK ? 8 : 20
+            if src.count <= maxCompactChars, res.count <= 120, resLines <= 3 {
+                return compactPanelWidth
+            }
+        }
+        return panelWidth
+    }
     static let sectionSpacing: CGFloat = 12
     static let chipRadius: CGFloat = 8
     static let cardRadius: CGFloat = 10

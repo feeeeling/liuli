@@ -32,10 +32,10 @@ html, body { background: transparent; overflow: hidden; }
 .source-section { flex-shrink: 0; min-height: 0; max-height: 210px; overflow-y: auto; }
 .section-heading { display: flex; align-items: center; gap: 6px; min-height: 18px; color: var(--secondary); font-size: 11px; font-weight: 600; flex-shrink: 0; }
 .mode-badge { margin-left: auto; font-size: 10px; font-weight: 400; }
-textarea { display: block; width: 100%; border: 0; background: transparent; color: var(--text); resize: none; min-height: 48px; max-height: 96px; height: 48px; padding: 4px 0 0; font-size: var(--font-body, 13px); line-height: 1.65; outline: none !important; }
+textarea { display: block; width: 100%; border: 0; background: transparent; color: var(--text); resize: none; min-height: 48px; max-height: 120px; height: 48px; padding: 4px 0 0; font-size: var(--font-body, 13px); line-height: 1.65; outline: none !important; }
 textarea.captured { min-height: 22px; color: var(--secondary); }
 textarea::placeholder { color: var(--tertiary); }
-.source-rich { min-height: 48px; max-height: 96px; overflow-y: auto; padding: 4px 0 0; font-size: var(--font-body, 13px); line-height: 1.65; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; cursor: text; user-select: text; }
+.source-rich { min-height: 48px; max-height: 120px; overflow-y: auto; padding: 4px 0 0; font-size: var(--font-body, 13px); line-height: 1.65; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; cursor: text; user-select: text; }
 .captured-view .source-rich { min-height: 22px; color: var(--secondary); }
 .vocab-term { text-decoration: underline dotted var(--accent); text-decoration-thickness: 1.3px; text-underline-offset: 3px; border-radius: 3px; background: #007aff0e; cursor: pointer; transition: background-color .12s ease; }
 .vocab-term.vocab-active, .vocab-term:hover { background: #007aff29; text-decoration-style: solid; }

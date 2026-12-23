@@ -23,7 +23,14 @@ const { execFile } = require("node:child_process");
 const { promisify } = require("node:util");
 const { consumeSSE } = require("./stream.cjs");
 const { captureSelection, captureReadingContext } = require("./selection.cjs");
-const { constrain, fromEdge, heightLimit } = require("./panel-bounds.cjs");
+const {
+  MIN_PANEL_WIDTH,
+  STANDARD_PANEL_WIDTH,
+  smartPanelWidth,
+  constrain,
+  fromEdge,
+  heightLimit,
+} = require("./panel-bounds.cjs");
 const { roundedRegion, floatingWindowOptions, attachFloatingChrome } = require("./window-appearance.cjs");
 const { WindowChrome } = require("./window-chrome.cjs");
 const { ClipboardHistory } = require("./clipboard-history.cjs");
@@ -63,6 +70,7 @@ let panelDialogOpen = false;
 let preferenceWrites = Promise.resolve();
 let capturingSelection = false;
 let manualPanelSize;
+let autoPanelWidth = STANDARD_PANEL_WIDTH;
 let panelGesture;
 let sizeWrites = Promise.resolve();
 let nativeGlass = false;
@@ -264,19 +272,23 @@ function setPanelSize(width, height) {
 function fitPanel(area) {
   const bounds = window.getBounds();
   const size = manualPanelSize ? constrain({ ...bounds, ...manualPanelSize }, area) : null;
-  const width = size?.width || Math.min(420, area.width - 24);
+  const targetAuto = Math.max(MIN_PANEL_WIDTH, Math.min(autoPanelWidth || STANDARD_PANEL_WIDTH, area.width - 24));
+  const width = size?.width || targetAuto;
   const maxHeight = heightLimit(size?.height, area);
-  if (Math.abs(bounds.width - width) >= 3 || bounds.height > maxHeight + 2)
+  if (Math.abs(bounds.width - width) >= 2 || bounds.height > maxHeight + 2)
     setPanelSize(width, Math.min(bounds.height, maxHeight));
   panelLayout({ maxHeight, userSized: Boolean(size), liveResize: Boolean(panelGesture) });
   return maxHeight;
 }
 
+function resetSessionPanelSize(spec = {}) {
+  manualPanelSize = undefined;
+  autoPanelWidth = smartPanelWidth(spec);
+}
+
 function persistPanelSize() {
-  const saved = JSON.stringify(manualPanelSize || null);
-  const pending = sizeWrites.then(() => fs.writeFile(path.join(app.getPath("userData"), "panel-size.json"), saved));
-  sizeWrites = pending.catch(() => {});
-  return pending;
+  // Manual drag resize is intentionally temporary for the currently open panel session only.
+  return Promise.resolve();
 }
 
 function applyManualBounds(bounds, area, vertical = true) {
@@ -333,11 +345,14 @@ async function translateSelection() {
     await clipboardHistory?.request("suspend", true).catch(() => {});
     if (quitting) return { ok: false, error: "已退出。" };
     const captured = await captureSelection({ packaged: app.isPackaged, resourcesPath: process.resourcesPath });
-    if (!quitting) show({
-      type: "selection",
-      text: captured.text,
-      readingInfo: preferences.enableContextAwareness ? captured.readingInfo : undefined,
-    });
+    if (!quitting) {
+      resetSessionPanelSize({ sourceText: captured.text, mode: "translate", editing: false });
+      show({
+        type: "selection",
+        text: captured.text,
+        readingInfo: preferences.enableContextAwareness ? captured.readingInfo : undefined,
+      });
+    }
     return { ok: true, method: captured.method };
   } catch (error) {
     if (!quitting) show({ type: "notice", message: error.killed
@@ -418,6 +433,7 @@ async function screenshotAction(action) {
     const payload = imagePayload(snapshot);
     const captureMode = { screenshot: "ocr-translate", ocr: "ocr", latex: "latex" }[action];
     if (action !== "silent" && !quitting) {
+      resetSessionPanelSize({ mode: captureMode, hasImage: true, editing: false });
       show({
         type: "capture-pending",
         mode: captureMode,
@@ -454,6 +470,7 @@ async function screenshotAction(action) {
       else if (result.trim()) notify("OCR 已完成；剪贴板已改变，保留现有内容。结果已存入历史。");
       return;
     }
+    resetSessionPanelSize({ sourceText: draft, mode: captureMode, hasImage: true, editing: false });
     show({ type: "capture", mode: captureMode, image: payload, text: draft, readingInfo });
   } catch (error) {
     if (quitting) return;
@@ -463,6 +480,9 @@ async function screenshotAction(action) {
 }
 async function openInputPanel() {
   const wasVisible = Boolean(window && !window.isDestroyed() && window.isVisible());
+  if (!wasVisible) {
+    resetSessionPanelSize({ mode: "translate", editing: true });
+  }
   const seq = ++inputContextSeq;
   const fg = !wasVisible ? await rememberForegroundTarget() : undefined;
   if (quitting) return;
@@ -716,7 +736,15 @@ function registerIPC() {
   handle("history", () => history);
   handle("history-restore", id => {
     const entry = history.find(item => item.id === id);
-    if (entry) show({ type: "history", entry });
+    if (entry) {
+      resetSessionPanelSize({
+        sourceText: entry.source,
+        resultText: entry.result,
+        mode: entry.mode,
+        editing: false,
+      });
+      show({ type: "history", entry });
+    }
   }, ["settings", "panel"]);
   handle("history-clear", async () => {
     history = [];
@@ -758,15 +786,36 @@ function registerIPC() {
     return persistPanelSize();
   }, ["panel"]);
   handle(
+    "panel-resize-reset",
+    (nextAutoWidth) => {
+      if (panelGesture) return;
+      manualPanelSize = undefined;
+      if (Number.isFinite(nextAutoWidth) && nextAutoWidth >= MIN_PANEL_WIDTH) {
+        autoPanelWidth = Math.round(nextAutoWidth);
+      }
+      const area = screen.getDisplayMatching(window.getBounds()).workArea;
+      fitPanel(area);
+    },
+    ["panel"],
+  );
+  handle(
     "resize-panel",
-    (height) => {
+    (height, nextAutoWidth) => {
       if (!Number.isFinite(height) || panelGesture) return;
+      if (Number.isFinite(nextAutoWidth) && nextAutoWidth >= MIN_PANEL_WIDTH) {
+        autoPanelWidth = Math.round(nextAutoWidth);
+      }
       const area = screen.getDisplayMatching(window.getBounds()).workArea;
       const bounds = window.getBounds();
+      const targetWidth = Math.max(
+        MIN_PANEL_WIDTH,
+        Math.min(manualPanelSize?.width || autoPanelWidth || STANDARD_PANEL_WIDTH, area.width - 24),
+      );
       const nextHeight = Math.min(Math.max(Math.ceil(height), 140), heightLimit(manualPanelSize?.height, area));
-      if (Math.abs(bounds.height - nextHeight) > 2)
-        setPanelSize(Math.min(manualPanelSize?.width || 420, area.width - 24), nextHeight);
-      const nextX = Math.max(area.x + 12, Math.min(bounds.x, area.x + area.width - bounds.width - 12));
+      if (Math.abs(bounds.height - nextHeight) > 2 || Math.abs(bounds.width - targetWidth) > 2)
+        setPanelSize(targetWidth, nextHeight);
+      const finalWidth = Math.abs(bounds.width - targetWidth) > 2 ? targetWidth : bounds.width;
+      const nextX = Math.max(area.x + 12, Math.min(bounds.x, area.x + area.width - finalWidth - 12));
       const nextY = Math.max(area.y + 12, Math.min(bounds.y, area.y + area.height - nextHeight - 12));
       if (nextX !== bounds.x || nextY !== bounds.y) window.setPosition(nextX, nextY);
     },
@@ -1053,11 +1102,8 @@ else {
         preferences.wikiRoot = "";
       }
       nativeTheme.themeSource = preferences.theme;
-      try {
-        const saved = JSON.parse(await fs.readFile(path.join(app.getPath("userData"), "panel-size.json"), "utf8"));
-        if (saved && [saved.width, saved.height].every(value => Number.isFinite(value) && value > 0))
-          manualPanelSize = { width: saved.width, height: saved.height };
-      } catch {}
+      // Purge any legacy persisted manual panel dimensions so smart sizing always starts clean.
+      await fs.rm(path.join(app.getPath("userData"), "panel-size.json"), { force: true }).catch(() => {});
       settingsWindow = new BrowserWindow({
         title: "琉璃 · 设置",
         width: 640,
@@ -1077,9 +1123,9 @@ else {
       window = new BrowserWindow(
         floatingWindowOptions({
           title: "琉璃 Liuli",
-          width: 420,
+          width: STANDARD_PANEL_WIDTH,
           height: 330,
-          minWidth: 360,
+          minWidth: MIN_PANEL_WIDTH,
           minHeight: 140,
           icon: iconPath,
           preload: path.join(__dirname, "preload.cjs"),
@@ -1106,6 +1152,12 @@ else {
       window.on("blur", () => {
         if (preferences.hideOnBlur && !pinned && !panelDialogOpen && !panelGesture)
           window.hide();
+      });
+      window.on("hide", () => {
+        if (!panelDialogOpen) {
+          manualPanelSize = undefined;
+          autoPanelWidth = STANDARD_PANEL_WIDTH;
+        }
       });
       window.webContents.on("context-menu", (_event, params) => popupPanelMenu(params));
       // Windows can take the outermost pixels before Chromium receives a

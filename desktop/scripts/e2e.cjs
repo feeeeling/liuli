@@ -580,16 +580,17 @@ test(
     await settlePanel();
     const manual = await panel.evaluate(() => ({ width: innerWidth, height: innerHeight }));
     assert.ok(manual.width >= 465 && manual.height < 340, JSON.stringify(manual));
-    const savedSize = JSON.parse(await fs.readFile(path.join(home, "ui-profile", "panel-size.json"), "utf8"));
-    assert.ok(Math.abs(savedSize.width - manual.width) <= 4 && Math.abs(savedSize.height - manual.height) <= 4,
-      "resizing must retain the chosen height on release instead of snapping back: " + JSON.stringify({ savedSize, manual }));
+    await assert.rejects(
+      fs.access(path.join(home, "ui-profile", "panel-size.json")),
+      "temporary edge-drag resize must stay session-only and never write panel-size.json to disk",
+    );
     await panel.locator("#source").fill("LONG_LAYOUT_TEST\n" + "A readable translation card. ".repeat(200));
     await panel.locator("#translate").click();
     await panel.waitForFunction(() => document.getElementById("result").textContent.length > 1000 && document.getElementById("stop").hidden);
     await settlePanel();
     assert.ok(await panel.evaluate(() => innerHeight) > manual.height + 20);
-    assert.ok(await panel.evaluate(() => innerHeight) > savedSize.height + 60, "long results should extend a manually preferred height before scrolling");
-    assert.ok(await panel.evaluate(() => innerHeight) <= Math.min(savedSize.height + 180, 760) + 4);
+    assert.ok(await panel.evaluate(() => innerHeight) > manual.height + 60, "long results should extend a manually preferred height before scrolling");
+    assert.ok(await panel.evaluate(() => innerHeight) <= Math.min(manual.height + 180, 760) + 4);
     await panel.locator("#source").fill("A brief sentence.");
     await panel.locator("#translate").click();
     await panel.waitForFunction(() => document.getElementById("stop").hidden);
@@ -683,8 +684,7 @@ test(
     const nativeEnd = await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(w => w.webContents.getURL().endsWith("panel.html")).getBounds());
     assert.ok(Math.abs(nativeEnd.x+nativeEnd.width-nativeResize.start.x-nativeResize.start.width)<=2, "native resize must also fix the opposite edge");
     assert.ok(Math.abs(nativeEnd.height-nativeResize.start.height)<=2, "native horizontal resize must retain height");
-    const nativeSaved = JSON.parse(await fs.readFile(path.join(home,"ui-profile","panel-size.json"),"utf8"));
-    assert.ok(Math.abs(nativeSaved.width-nativeEnd.width)<=2, "native resize must persist its preferred width");
+    assert.equal(await panel.evaluate(() => document.getElementById("panel").classList.contains("user-sized")), true, "native resize must retain preferred width in current session");
     const pointerStart = await panel.evaluate(() => ({ width: innerWidth, height: innerHeight }));
     const grip = await panel.locator("#resize-grip").boundingBox();
     await panel.mouse.move(grip.x + 5, grip.y + 5);
@@ -712,6 +712,17 @@ test(
       y: moveStart.bounds.y + moveStart.dy }, "moving the card must preserve its dimensions");
     await panel.locator("#source").fill("A new sentence after resizing.");
     await panel.waitForFunction(() => !document.getElementById("panel").classList.contains("held-height"));
+    // Double-clicking the resize grip resets temporary manual width back to smart standard tier (~440px),
+    // and single-word translation adapts down to compact tier (~348px).
+    await panel.locator("#resize-grip").dblclick();
+    await panel.waitForFunction(
+      () => !document.getElementById("panel").classList.contains("user-sized") && Math.abs(innerWidth - 440) <= 4,
+      null,
+      { timeout: 5000 },
+    );
+    await panel.locator("#source").fill("ephemeral");
+    await panel.locator("#translate").click();
+    await panel.waitForFunction(() => document.getElementById("stop").hidden && Math.abs(innerWidth - 348) <= 4, null, { timeout: 5000 });
 
     await application.evaluate(
       async ({ clipboard, nativeImage, ClipboardItem }, file) => {

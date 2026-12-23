@@ -49,6 +49,32 @@ let capturingWiki = false;
 const capturedWikiKeys = new Set();
 let speakingTag = null;
 let noticeOpenPath = null;
+let lockedStreamWidth = null;
+
+const COMPACT_PANEL_WIDTH = 348;
+const STANDARD_PANEL_WIDTH = 440;
+const WIDE_PANEL_WIDTH = 540;
+
+function computeSmartAutoWidth() {
+  if (followupOpen || mode === "latex") return WIDE_PANEL_WIDTH;
+  if (lockedStreamWidth) return lockedStreamWidth;
+  const src = String($("source").value || "").trim();
+  const res = busy ? "" : String(primaryResultText || "").trim();
+  const srcLines = src ? src.split(/\r?\n/).length : 0;
+  const resLines = res ? res.split(/\r?\n/).length : 0;
+  if (src.length > 160 || srcLines >= 4 || res.length > 260 || resLines >= 6) {
+    return WIDE_PANEL_WIDTH;
+  }
+  const editing = sourceEditing || !$("source").classList.contains("captured");
+  if (!editing && !image && mode === "translate" && src && srcLines <= 1 && !/\s/.test(src)) {
+    const hasCJK = /[\u3040-\u9fff\uac00-\ud7af\uf900-\ufaff]/.test(src);
+    const maxCompact = hasCJK ? 8 : 20;
+    if (src.length <= maxCompact && res.length <= 120 && resLines <= 3) {
+      return COMPACT_PANEL_WIDTH;
+    }
+  }
+  return STANDARD_PANEL_WIDTH;
+}
 
 function svgEl(tag, attrs = {}) {
   const el = document.createElementNS(SVG_NS, tag);
@@ -657,6 +683,7 @@ function renderAssistantMarkdown(container, rawText) {
 function resetConversation() {
   conversationId = crypto.randomUUID();
   canContinueSession = false;
+  lockedStreamWidth = null;
   $("conversation").replaceChildren();
   $("conversation").hidden = true;
   followupOpen = false;
@@ -880,7 +907,7 @@ function resizeSource() {
     $("source").style.height = "0px";
     $("source").style.height = `${Math.max(
       $("source").classList.contains("captured") ? 22 : 48,
-      Math.min($("source").scrollHeight, 96),
+      Math.min($("source").scrollHeight, 120),
     )}px`;
   }
   $("source-count").textContent = $("source").value ? `${$("source").value.length} 字` : "";
@@ -985,6 +1012,16 @@ async function run(action = "task", text, options = {}) {
 
   if (action === "task") {
     resetConversation();
+    const taskSrc = source;
+    const taskSrcLines = taskSrc ? taskSrc.split(/\r?\n/).length : 0;
+    if (mode === "latex" || taskSrc.length > 160 || taskSrcLines >= 4) {
+      lockedStreamWidth = WIDE_PANEL_WIDTH;
+    } else if (!image && mode === "translate" && taskSrc && taskSrcLines <= 1 && !/\s/.test(taskSrc)) {
+      const hasCJK = /[\u3040-\u9fff\uac00-\ud7af\uf900-\ufaff]/.test(taskSrc);
+      lockedStreamWidth = taskSrc.length <= (hasCJK ? 8 : 20) ? COMPACT_PANEL_WIDTH : STANDARD_PANEL_WIDTH;
+    } else {
+      lockedStreamWidth = STANDARD_PANEL_WIDTH;
+    }
     rawTaskStream = "";
     primaryResultText = "";
     vocabItems = [];
@@ -999,6 +1036,7 @@ async function run(action = "task", text, options = {}) {
   } else {
     rawFollowupStream = "";
     followupOpen = true;
+    lockedStreamWidth = WIDE_PANEL_WIDTH;
     $("panel").classList.add("conversation-open");
     $("conversation").hidden = false;
     if (action === "followup") appendMessage("user", text);
@@ -1103,6 +1141,7 @@ async function run(action = "task", text, options = {}) {
     $("followup-form").hidden = !followupOpen || !hasResult;
     if (followupOpen && hasResult) $("followup").focus();
     updateControls();
+    scheduleFit();
   }
 }
 
@@ -1259,6 +1298,7 @@ $("pin").addEventListener("click", () => api.pin(!shared.pinned).catch(fail));
 
 $("source").addEventListener("input", () => {
   fitContent();
+  lockedStreamWidth = null;
   sourceEditing = true;
   vocabItems = [];
   hideVocabPopover();
@@ -1267,6 +1307,7 @@ $("source").addEventListener("input", () => {
   syncSourceDisplay();
   resizeSource();
   updateControls();
+  scheduleFit();
 });
 
 $("copy-source").addEventListener("click", () => {
@@ -1463,6 +1504,7 @@ api.onCommand(async (command) => {
     syncSourceDisplay();
     resizeSource();
     updateControls();
+    scheduleFit();
     $("source").focus();
     return;
   }
@@ -1494,6 +1536,7 @@ api.onCommand(async (command) => {
     resizeSource();
     renderFormula(true);
     updateControls();
+    scheduleFit();
     $("source").focus();
     return;
   }
@@ -1656,6 +1699,20 @@ for (const handle of document.querySelectorAll("[data-resize], .panel-header")) 
   handle.addEventListener("pointerup", end);
   handle.addEventListener("pointercancel", end);
   handle.addEventListener("lostpointercapture", end);
+  handle.addEventListener("dblclick", (event) => {
+    if (handle.classList.contains("panel-header") && event.target.closest("button")) return;
+    event.preventDefault();
+    resizeWrite = resizeWrite
+      .then(async () => {
+        fitContent();
+        $("panel").classList.remove("user-sized");
+        previousFitHeight = undefined;
+        previousFitWidth = undefined;
+        await api.resetPanelSize?.(computeSmartAutoWidth());
+        scheduleFit();
+      })
+      .catch(fail);
+  });
 }
 
 $("resize-grip").addEventListener("keydown", (event) => {
@@ -1673,16 +1730,27 @@ $("resize-grip").addEventListener("keydown", (event) => {
 });
 
 let panelWidth;
-let fitFrame, previousFitHeight;
+let fitFrame, previousFitHeight, previousFitWidth;
 function scheduleFit() {
   if (fitFrame || $("panel").classList.contains("live-resizing")) return;
   fitFrame = requestAnimationFrame(() => {
     fitFrame = undefined;
     if ($("panel").classList.contains("live-resizing")) return;
     const height = Math.ceil($("panel").getBoundingClientRect().height);
-    if (height === previousFitHeight && Math.abs(innerHeight - height) <= 2) return;
+    const autoWidth = computeSmartAutoWidth();
+    const userSized = $("panel").classList.contains("user-sized");
+    const expectedWidth = userSized ? innerWidth : autoWidth;
+    if (
+      height === previousFitHeight &&
+      autoWidth === previousFitWidth &&
+      Math.abs(innerHeight - height) <= 2 &&
+      Math.abs(innerWidth - expectedWidth) <= 2
+    ) {
+      return;
+    }
     previousFitHeight = height;
-    void api.resizePanel(height).catch(() => {});
+    previousFitWidth = autoWidth;
+    void api.resizePanel(height, autoWidth).catch(() => {});
   });
 }
 new ResizeObserver(() => {

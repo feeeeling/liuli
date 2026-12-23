@@ -57,6 +57,8 @@ final class AppState {
     var showAccessibilityRecovery = false
     var panelManualSize: CGSize?
     var panelLiveResizing = false
+    var lockedStreamPanelWidth: CGFloat?
+    var panelSizingGeneration = 0
     var followUpOpen = false
     var followUpDraft = ""
     var followUpMessages: [FollowUpMessage] = []
@@ -115,11 +117,9 @@ final class AppState {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         defaultWikiRoot = !storedDefault.isEmpty ? storedDefault : (wikiRoots.first ?? "")
         history = historyStore.load()
-        let storedW = defaults.double(forKey: "liuli.panelW")
-        let storedH = defaults.double(forKey: "liuli.panelH")
-        if storedW >= 320, storedH >= 140 {
-            panelManualSize = CGSize(width: storedW, height: storedH)
-        }
+        // Clear any legacy persisted manual panel dimensions so smart content-adaptive sizing always works fresh.
+        defaults.removeObject(forKey: "liuli.panelW")
+        defaults.removeObject(forKey: "liuli.panelH")
         refreshPermissions()
         for action in HotKeyAction.allCases {
             if let data = defaults.data(forKey: "liuli.hotkey.\(action.rawValue)"),
@@ -242,24 +242,41 @@ final class AppState {
         defaults.set(activeWikiRoots, forKey: "liuli.wikiRoots")
         defaults.set(effectiveDefaultWikiRoot, forKey: "liuli.defaultWikiRoot")
         defaults.set(effectiveDefaultWikiRoot, forKey: "liuli.wikiRoot")
-        if let size = panelManualSize {
-            defaults.set(size.width, forKey: "liuli.panelW")
-            defaults.set(size.height, forKey: "liuli.panelH")
-        } else {
-            defaults.removeObject(forKey: "liuli.panelW")
-            defaults.removeObject(forKey: "liuli.panelH")
-        }
+        defaults.removeObject(forKey: "liuli.panelW")
+        defaults.removeObject(forKey: "liuli.panelH")
     }
 
+    var preferredAutoPanelWidth: CGFloat {
+        if followUpOpen {
+            return LiuliTheme.widePanelWidth
+        }
+        if let lockedStreamPanelWidth {
+            return lockedStreamPanelWidth
+        }
+        return LiuliTheme.smartPanelWidth(
+            sourceText: sourceText,
+            resultText: isStreaming ? "" : resultText,
+            mode: mode,
+            followUpOpen: followUpOpen,
+            isEditingSource: isEditingSource,
+            hasImage: screenshot != nil
+        )
+    }
+
+    /// Stores a temporary edge-dragged panel size for the currently open session only.
     func persistPanelSize(_ size: CGSize) {
         panelManualSize = size
-        persist()
     }
 
     func resetPanelSize() {
         panelManualSize = nil
-        persist()
         onPanelResizeReset?()
+    }
+
+    private func beginFreshPanelSizing() {
+        panelManualSize = nil
+        lockedStreamPanelWidth = nil
+        panelSizingGeneration &+= 1
     }
 
     func translateSelection(fromMenu: Bool = false, triggerKeyCode: UInt32? = nil) {
@@ -295,6 +312,7 @@ final class AppState {
     func inputTranslate() {
         clipboardHistory.dismiss(restore: false)
         cancelStream()
+        beginFreshPanelSizing()
         mode = .translate
         screenshot = nil
         sourceText = ""
@@ -408,6 +426,8 @@ final class AppState {
         guard !isPinned, !isSelectingRegion else { return }
         cancelStream()
         resetFollowUp()
+        panelManualSize = nil
+        lockedStreamPanelWidth = nil
         isPanelVisible = false
         needsKeyWindow = false
         isEditingSource = false
@@ -427,6 +447,7 @@ final class AppState {
 
     func restore(_ entry: HistoryEntry) {
         cancelStream()
+        beginFreshPanelSizing()
         mode = entry.mode
         sourceText = entry.source
         resultText = entry.result
@@ -443,6 +464,7 @@ final class AppState {
         let hasContent = !resultText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         guard hasContent, !isStreaming else { return }
+        lockedStreamPanelWidth = LiuliTheme.widePanelWidth
         followUpOpen = true
         needsKeyWindow = true
         NSApp.activate(ignoringOtherApps: true)
@@ -782,6 +804,7 @@ final class AppState {
         isCapturingSelection = true
         defer { isCapturingSelection = false }
         cancelStream()
+        beginFreshPanelSizing()
         mode = .translate
         screenshot = nil
         resetFollowUp()
@@ -826,6 +849,7 @@ final class AppState {
 
     private func captureAndRun(mode: TaskMode) async {
         clipboardHistory.dismiss(restore: false)
+        beginFreshPanelSizing()
         self.mode = mode
         resetFollowUp()
         isEditingSource = false
@@ -959,6 +983,15 @@ final class AppState {
 
         isStreaming = true
         isEditingSource = false
+        lockedStreamPanelWidth = LiuliTheme.smartPanelWidth(
+            sourceText: sourceText,
+            resultText: "",
+            mode: mode,
+            followUpOpen: false,
+            isEditingSource: false,
+            hasImage: screenshot != nil
+        )
+        panelSizingGeneration &+= 1
         resultText = ""
         lastError = nil
         status = "生成中…"
