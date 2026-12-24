@@ -1,8 +1,8 @@
 # frozen_string_literal: true
 
 cask "liuli" do
-  version "0.5.10"
-  sha256 "6b73aa54f0ff1378c697313f299cbc0a7a0c459f62331af60eafa65cee4c7a0c"
+  version "0.5.11"
+  sha256 "c8d70610920a1ffe2867297064eab5476d31b754b6b001ca097c361eff0681c3"
 
   url "https://github.com/feeeeling/liuli/releases/download/v#{version}/Liuli-macos-arm64.zip"
   name "Liuli"
