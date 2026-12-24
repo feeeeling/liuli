@@ -442,14 +442,20 @@ public enum LocalSigningIdentity {
         if !ignoreCI, ProcessInfo.processInfo.environment["CI"] == "true" {
             return SigningTarget(identity: "-", keychainPath: nil, certificateSHA1: nil)
         }
-        if signingDirectory == nil,
-           let defaultSHA1 = findIdentitySHA1(named: certificateName, keychainPath: nil, validOnly: true)
-        {
-            return SigningTarget(identity: certificateName, keychainPath: nil, certificateSHA1: defaultSHA1)
-        }
 
         let fm = FileManager.default
         let dir = signingDirectory ?? fm.homeDirectoryForCurrentUser.appendingPathComponent(".liuli/signing", isDirectory: true)
+        let kcPath = dir.appendingPathComponent("liuli-signing.keychain-db").path
+        let loginKeychainPath = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Keychains/login.keychain-db").path
+
+        if signingDirectory == nil,
+           !fm.fileExists(atPath: kcPath),
+           nonEmptyFile(atPath: loginKeychainPath),
+           let loginSHA1 = findIdentitySHA1(named: certificateName, keychainPath: loginKeychainPath, validOnly: true)
+        {
+            return SigningTarget(identity: certificateName, keychainPath: loginKeychainPath, certificateSHA1: loginSHA1)
+        }
+
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
 
@@ -458,7 +464,6 @@ public enum LocalSigningIdentity {
         let p12Path = dir.appendingPathComponent("liuli.p12").path
         let cnfPath = dir.appendingPathComponent("codesign.cnf").path
         let pwURL = dir.appendingPathComponent("keychain.pw")
-        let kcPath = dir.appendingPathComponent("liuli-signing.keychain-db").path
         let openssl = ProcessInfo.processInfo.environment["OPENSSL_BIN"] ?? "/usr/bin/openssl"
 
         let kcPassword: String
@@ -475,6 +480,7 @@ public enum LocalSigningIdentity {
 
         if !nonEmptyFile(atPath: keyPath) {
             guard runQuiet(executable: openssl, arguments: ["genrsa", "-out", keyPath, "2048"]) == 0 else {
+                unregisterKeychainFromUserSearchList(kcPath)
                 return SigningTarget(identity: "-", keychainPath: nil, certificateSHA1: nil)
             }
         }
@@ -483,6 +489,7 @@ public enum LocalSigningIdentity {
         var needCert = !nonEmptyFile(atPath: crtPath) || !nonEmptyFile(atPath: p12Path)
         if !needCert && !certHasCodeSigningExtension(openssl: openssl, crtPath: crtPath) {
             needCert = true
+            _ = runQuiet(executable: "/usr/bin/security", arguments: ["delete-keychain", kcPath])
             try? fm.removeItem(atPath: kcPath)
         }
 
@@ -507,6 +514,7 @@ public enum LocalSigningIdentity {
                 executable: openssl,
                 arguments: ["req", "-new", "-x509", "-key", keyPath, "-sha256", "-days", "3650", "-out", crtPath, "-config", cnfPath]
             ) == 0 else {
+                unregisterKeychainFromUserSearchList(kcPath)
                 return SigningTarget(identity: "-", keychainPath: nil, certificateSHA1: nil)
             }
 
@@ -518,21 +526,38 @@ public enum LocalSigningIdentity {
                     "-passout", "pass:liuli", "-name", certificateName,
                 ]
             ) == 0 else {
+                unregisterKeychainFromUserSearchList(kcPath)
                 return SigningTarget(identity: "-", keychainPath: nil, certificateSHA1: nil)
             }
         }
         try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyPath)
         try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: p12Path)
 
-        if !nonEmptyFile(atPath: kcPath) {
-            guard runQuiet(executable: "/usr/bin/security", arguments: ["create-keychain", "-p", kcPassword, kcPath]) == 0 else {
-                return SigningTarget(identity: "-", keychainPath: nil, certificateSHA1: nil)
+        // CRITICAL: Always unlock BEFORE calling set-keychain-settings. Calling set-keychain-settings
+        // on a locked keychain triggers an interactive SecurityAgent password dialog.
+        // If unlocking fails (e.g. password out of sync or corrupted keychain), rebuild the keychain
+        // from liuli.p12 so the exact same certificate SHA-1 (and TCC grants) is preserved silently.
+        var keychainUnlocked = false
+        if nonEmptyFile(atPath: kcPath),
+           runQuiet(executable: "/usr/bin/security", arguments: ["unlock-keychain", "-p", kcPassword, kcPath]) == 0
+        {
+            keychainUnlocked = true
+        }
+        if !keychainUnlocked {
+            _ = runQuiet(executable: "/usr/bin/security", arguments: ["delete-keychain", kcPath])
+            try? fm.removeItem(atPath: kcPath)
+            if runQuiet(executable: "/usr/bin/security", arguments: ["create-keychain", "-p", kcPassword, kcPath]) == 0,
+               runQuiet(executable: "/usr/bin/security", arguments: ["unlock-keychain", "-p", kcPassword, kcPath]) == 0
+            {
+                keychainUnlocked = true
             }
         }
-        _ = runQuiet(executable: "/usr/bin/security", arguments: ["set-keychain-settings", kcPath])
-        guard runQuiet(executable: "/usr/bin/security", arguments: ["unlock-keychain", "-p", kcPassword, kcPath]) == 0 else {
+        guard keychainUnlocked else {
+            unregisterKeychainFromUserSearchList(kcPath)
             return SigningTarget(identity: "-", keychainPath: nil, certificateSHA1: nil)
         }
+
+        _ = runQuiet(executable: "/usr/bin/security", arguments: ["set-keychain-settings", kcPath])
         registerKeychainInUserSearchList(kcPath)
 
         if findIdentitySHA1(named: certificateName, keychainPath: kcPath, validOnly: false) == nil {
@@ -540,17 +565,19 @@ public enum LocalSigningIdentity {
                 executable: "/usr/bin/security",
                 arguments: ["import", p12Path, "-k", kcPath, "-P", "liuli", "-T", "/usr/bin/codesign"]
             )
-            _ = runQuiet(
-                executable: "/usr/bin/security",
-                arguments: ["set-key-partition-list", "-S", "apple-tool:,apple:,codesign:", "-s", "-k", kcPassword, kcPath]
-            )
         }
+        _ = runQuiet(
+            executable: "/usr/bin/security",
+            arguments: ["set-key-partition-list", "-S", "apple-tool:,apple:,codesign:", "-s", "-k", kcPassword, kcPath]
+        )
 
-        if let kcSHA1 = findIdentitySHA1(named: certificateName, keychainPath: kcPath, validOnly: false)
+        let canonicalKcPath = URL(fileURLWithPath: kcPath).resolvingSymlinksInPath().path
+        if let kcSHA1 = findIdentitySHA1(named: certificateName, keychainPath: canonicalKcPath, validOnly: false)
             ?? certificateSHA1FromFile(openssl: openssl, crtPath: crtPath)
         {
-            return SigningTarget(identity: certificateName, keychainPath: kcPath, certificateSHA1: kcSHA1)
+            return SigningTarget(identity: certificateName, keychainPath: canonicalKcPath, certificateSHA1: kcSHA1)
         }
+        unregisterKeychainFromUserSearchList(kcPath)
         return SigningTarget(identity: "-", keychainPath: nil, certificateSHA1: nil)
     }
 
@@ -658,6 +685,15 @@ public enum LocalSigningIdentity {
         if !current.contains(kcPath) && !current.contains(canonical) {
             current.append(canonical)
             setUserKeychainSearchList(current)
+        }
+    }
+
+    private static func unregisterKeychainFromUserSearchList(_ kcPath: String) {
+        let canonical = URL(fileURLWithPath: kcPath).resolvingSymlinksInPath().path
+        let current = currentUserKeychainSearchList()
+        let filtered = current.filter { $0 != kcPath && $0 != canonical }
+        if filtered.count != current.count, !filtered.isEmpty {
+            setUserKeychainSearchList(filtered)
         }
     }
 

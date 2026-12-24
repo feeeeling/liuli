@@ -271,15 +271,44 @@ import Testing
     try LocalSigningIdentity.resignBundlePreservingTCC(at: appURL, signingDirectory: signDir, ignoreCI: true)
     #expect(LocalSigningIdentity.verifyDesignatedRequirement(at: appURL))
 
-    let proc = Process()
-    proc.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-    proc.arguments = ["-d", "-r-", appURL.path]
-    let pipe = Pipe()
-    proc.standardOutput = pipe
-    proc.standardError = pipe
-    try proc.run()
-    let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-    proc.waitUntilExit()
-    #expect(proc.terminationStatus == 0)
+    func readDesignatedRequirement(of bundle: URL) throws -> String {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        proc.arguments = ["-d", "-r-", bundle.path]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = pipe
+        try proc.run()
+        let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        proc.waitUntilExit()
+        #expect(proc.terminationStatus == 0)
+        return out
+    }
+
+    let out = try readDesignatedRequirement(of: appURL)
     #expect(out.contains("certificate leaf = H\"\(target.certificateSHA1!)\""))
+
+    // Regression 1: Locking liuli-signing.keychain-db must silently unlock (never prompting via set-keychain-settings)
+    // and preserve the identical certificate SHA-1 Designated Requirement.
+    let kcPath = signDir.appendingPathComponent("liuli-signing.keychain-db").path
+    #expect(LocalSigningIdentity.runQuiet(executable: "/usr/bin/security", arguments: ["lock-keychain", kcPath]) == 0)
+    try LocalSigningIdentity.resignBundlePreservingTCC(at: appURL, signingDirectory: signDir, ignoreCI: true)
+    #expect(LocalSigningIdentity.verifyDesignatedRequirement(at: appURL))
+    let afterLockOut = try readDesignatedRequirement(of: appURL)
+    #expect(afterLockOut.contains("certificate leaf = H\"\(target.certificateSHA1!)\""))
+
+    // Regression 2: If keychain.pw falls out of sync with a locked liuli-signing.keychain-db, ensureSigningTarget
+    // must self-heal by rebuilding the keychain from liuli.p12 without any UI prompt and with identical SHA-1!
+    try Data("brand-new-rotated-keychain-passphrase-123456".utf8).write(
+        to: signDir.appendingPathComponent("keychain.pw"),
+        options: .atomic
+    )
+    #expect(LocalSigningIdentity.runQuiet(executable: "/usr/bin/security", arguments: ["lock-keychain", kcPath]) == 0)
+    let healedTarget = LocalSigningIdentity.ensureSigningTarget(signingDirectory: signDir, ignoreCI: true)
+    #expect(healedTarget.identity == LocalSigningIdentity.certificateName)
+    #expect(healedTarget.certificateSHA1 == target.certificateSHA1)
+    try LocalSigningIdentity.resignBundlePreservingTCC(at: appURL, signingDirectory: signDir, ignoreCI: true)
+    #expect(LocalSigningIdentity.verifyDesignatedRequirement(at: appURL))
+    let afterHealOut = try readDesignatedRequirement(of: appURL)
+    #expect(afterHealOut.contains("certificate leaf = H\"\(target.certificateSHA1!)\""))
 }

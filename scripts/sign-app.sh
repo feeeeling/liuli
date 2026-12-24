@@ -24,13 +24,17 @@ if [[ "$IDENTITY" == "-" ]]; then
 fi
 
 USE_KC=0
-CERT_SHA1="$(security find-identity -v -p codesigning 2>/dev/null | awk -v name="\"$IDENTITY\"" '$0 ~ name && length($2) == 40 { print tolower($2); exit }')"
-if [[ -z "$CERT_SHA1" && -s "$SIGN_KC" ]]; then
+CERT_SHA1=""
+if [[ -s "$SIGN_KC" ]]; then
   USE_KC=1
   CERT_SHA1="$(security find-identity -p codesigning "$SIGN_KC" 2>/dev/null | awk -v name="\"$IDENTITY\"" '$0 ~ name && length($2) == 40 { print tolower($2); exit }')"
   if [[ -z "$CERT_SHA1" && -s "$SIGN_CRT" ]]; then
     CERT_SHA1="$("$OPENSSL_BIN" x509 -in "$SIGN_CRT" -noout -fingerprint -sha1 2>/dev/null | sed 's/.*=//; s/://g' | tr 'A-F' 'a-f')"
   fi
+fi
+if [[ -z "$CERT_SHA1" ]]; then
+  USE_KC=0
+  CERT_SHA1="$(security find-identity -v -p codesigning 2>/dev/null | awk -v name="\"$IDENTITY\"" '$0 ~ name && length($2) == 40 { print tolower($2); exit }')"
 fi
 
 if [[ ${#CERT_SHA1} -ne 40 ]]; then

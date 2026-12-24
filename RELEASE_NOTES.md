@@ -1,11 +1,10 @@
-# 琉璃 v0.5.9
+# 琉璃 v0.5.10
 
 macOS 与 Windows 双端桌面翻译、OCR、公式与剪贴板工具。
 
-### v0.5.9 全新品牌图标与原生矢量状态栏 / 导航栏图标
-- **macOS 原生 CoreGraphics 矢量状态栏图标（彻底告别低清位图）**：
-  - 将原 `36×36` 位图替换为原生 CoreGraphics 矢量绘制的 **45° 灵动琉璃斜叶 + 渐收弧形负空间主脉 + 折射星芒** Template 图标，任意 Retina 倍率与深浅色壁纸下均与系统 SF Symbols 保持同级锐利度。
-- **全新吹制液态玻璃主图标（`AppIcon`）与 Windows 高对比度托盘图标**：
-  - 全新深海琉璃蓝青折射玻璃斜叶主图标（覆盖 macOS `AppIcon.icns`、透明前景层与 Windows `.ico`），并为 Windows 任务栏托盘提供专属高辨识度 `64×64` 斜叶小图标。
-- **Windows 设置页顶部导航栏图标精致重绘**：
-  - 将「通用 / 快捷键 / 模型 / 账号」四枚粗糙多边形 SVG 重绘为圆角光学级线性图标，并优化悬停与选中态过渡。
+### v0.5.10 macOS 本地签名钥匙串静默解锁与自愈（消除 `liuli-signing` 密码弹窗）
+- **修复休眠 / 重启后更新弹窗索要 `liuli-signing` 密码的问题**：
+  - 本地签名管线（应用内自动更新、`install.sh` 与 `ensure-signing-identity.sh`）统一调整为**先凭本地密钥静默解锁 `liuli-signing.keychain-db`，再设置免自动锁定与 `codesign` 分区授权**，杜绝在锁定钥匙串上直接调用 `set-keychain-settings` 触发系统 `SecurityAgent` 密码弹窗。
+- **钥匙串密码失步自愈（保留原有 TCC 辅助功能 / 屏幕录制授权）**：
+  - 当检测到 `liuli-signing.keychain-db` 损坏或密码与 `keychain.pw` 不一致时，自动基于原 `liuli.p12` 静默重建钥匙串容器，100% 保持相同的 `Liuli Developer` 证书指纹与 Designated Requirement，无需用户手动干预或重新勾选系统权限。
+- **同步支持 Homebrew Cask (`brew install --cask feeeeling/tap/liuli`) 无感升级**。

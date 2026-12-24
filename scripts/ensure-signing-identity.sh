@@ -8,13 +8,17 @@ if [[ "${CI:-}" == "true" ]]; then
   exit 0
 fi
 
-# If the user already has a valid "Liuli Developer" identity in default keychains, use it directly.
-if security find-identity -v -p codesigning 2>/dev/null | grep -F "$NAME" >/dev/null; then
+DIR="${LIULI_SIGNING_DIR:-${HOME}/.liuli/signing}"
+KC="$DIR/liuli-signing.keychain-db"
+LOGIN_KC="${HOME}/Library/Keychains/login.keychain-db"
+
+# Only shortcut to login.keychain-db when no custom signing directory or liuli-signing keychain exists.
+if [[ -z "${LIULI_SIGNING_DIR:-}" && ! -e "$KC" && -s "$LOGIN_KC" ]] && \
+   security find-identity -v -p codesigning "$LOGIN_KC" 2>/dev/null | grep -F "$NAME" >/dev/null; then
   echo "$NAME"
   exit 0
 fi
 
-DIR="${LIULI_SIGNING_DIR:-${HOME}/.liuli/signing}"
 mkdir -p "$DIR"
 chmod 700 "$DIR" 2>/dev/null || true
 KEY="$DIR/liuli.key"
@@ -22,7 +26,6 @@ CRT="$DIR/liuli.crt"
 P12="$DIR/liuli.p12"
 CNF="$DIR/codesign.cnf"
 PW_FILE="$DIR/keychain.pw"
-KC="$DIR/liuli-signing.keychain-db"
 OPENSSL_BIN="${OPENSSL_BIN:-/usr/bin/openssl}"
 
 if [[ ! -s "$PW_FILE" ]]; then
@@ -42,6 +45,7 @@ if [[ ! -s "$CRT" || ! -s "$P12" ]]; then
   NEED_CERT=1
 elif ! "$OPENSSL_BIN" x509 -in "$CRT" -noout -text 2>/dev/null | grep "Code Signing" >/dev/null; then
   NEED_CERT=1
+  security delete-keychain "$KC" >/dev/null 2>&1 || true
   rm -f "$KC" 2>/dev/null || true
 fi
 
@@ -67,12 +71,25 @@ EOF
 fi
 chmod 600 "$KEY" "$P12" 2>/dev/null || true
 
-# Maintain a self-contained local signing keychain so codesign never blocks on interactive modal trust prompts.
-if [[ ! -s "$KC" ]]; then
-  security create-keychain -p "$KC_PASS" "$KC" >/dev/null 2>&1 || { echo "-"; exit 0; }
+# Maintain a self-contained local signing keychain so codesign never blocks on interactive modal prompts.
+# CRITICAL: unlock-keychain MUST run before set-keychain-settings, otherwise SecurityAgent pops a password modal on locked keychains.
+KC_UNLOCKED=0
+if [[ -s "$KC" ]] && security unlock-keychain -p "$KC_PASS" "$KC" >/dev/null 2>&1; then
+  KC_UNLOCKED=1
+fi
+if [[ "$KC_UNLOCKED" == "0" ]]; then
+  security delete-keychain "$KC" >/dev/null 2>&1 || true
+  rm -f "$KC" 2>/dev/null || true
+  if security create-keychain -p "$KC_PASS" "$KC" >/dev/null 2>&1 && \
+     security unlock-keychain -p "$KC_PASS" "$KC" >/dev/null 2>&1; then
+    KC_UNLOCKED=1
+  fi
+fi
+if [[ "$KC_UNLOCKED" == "0" ]]; then
+  echo "-"
+  exit 0
 fi
 security set-keychain-settings "$KC" >/dev/null 2>&1 || true
-security unlock-keychain -p "$KC_PASS" "$KC" >/dev/null 2>&1 || { echo "-"; exit 0; }
 
 # macOS 15 codesign --keychain requires the keychain to be present in the user search list.
 mkdir -p "${HOME}/Library/Preferences" 2>/dev/null || true
@@ -94,8 +111,8 @@ fi
 
 if ! security find-identity -p codesigning "$KC" 2>/dev/null | grep -F "$NAME" >/dev/null; then
   security import "$P12" -k "$KC" -P liuli -T /usr/bin/codesign >/dev/null 2>&1 || true
-  security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KC" >/dev/null 2>&1 || true
 fi
+security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KC" >/dev/null 2>&1 || true
 
 if security find-identity -p codesigning "$KC" 2>/dev/null | grep -F "$NAME" >/dev/null; then
   echo "$NAME"

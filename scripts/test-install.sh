@@ -99,6 +99,16 @@ install_app "$candidate"
   [[ "$key_hash_before" == "$key_hash_after" ]]
   [[ "$(stat -f '%Lp' "$LIULI_SIGNING_DIR/liuli.key")" == "600" ]]
   [[ "$(stat -f '%Lp' "$LIULI_SIGNING_DIR/liuli.p12")" == "600" ]]
+
+  # Regression: locked keychain + mismatched keychain.pw must self-heal silently without SecurityAgent modal
+  security lock-keychain "$LIULI_SIGNING_DIR/liuli-signing.keychain-db"
+  id_locked="$(ensure_signing_identity)"
+  [[ "$id_locked" == "Liuli Developer" ]]
+  echo "rotated-secret-keychain-pw-987654" > "$LIULI_SIGNING_DIR/keychain.pw"
+  security lock-keychain "$LIULI_SIGNING_DIR/liuli-signing.keychain-db"
+  id_healed="$(ensure_signing_identity)"
+  [[ "$id_healed" == "Liuli Developer" ]]
+  [[ "$(shasum -a 256 "$LIULI_SIGNING_DIR/liuli.key" | awk '{print $1}')" == "$key_hash_before" ]]
   unset -f codesign
   real_app="$root/real-src.app"
   real_dest="$root/RealApplications"
