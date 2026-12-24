@@ -326,6 +326,7 @@ class DesktopUpdater {
     electronVersion = process.versions?.electron || "",
     isPackaged = false,
     allowUnpackaged = false,
+    autoPrestage = false,
     exePath = process.execPath,
     pid = process.pid,
     fetchImpl = globalThis.fetch,
@@ -340,6 +341,7 @@ class DesktopUpdater {
     this.electronVersion = electronVersion;
     this.isPackaged = isPackaged;
     this.allowUnpackaged = allowUnpackaged;
+    this.autoPrestage = autoPrestage;
     this.exePath = exePath;
     this.pid = pid;
     this.fetchImpl = fetchImpl;
@@ -352,6 +354,12 @@ class DesktopUpdater {
     this.lastCheckedAt = 0;
     this._autoTimer = null;
     this._initialTimer = null;
+    this._prepared = null;
+    this._preparePromise = null;
+    this._preparingVersion = null;
+    this._bgProgress = 0;
+    this._bgVerifying = false;
+    this._userAwaitingInstall = false;
     this.status = {
       phase: "idle",
       currentVersion,
@@ -429,6 +437,7 @@ class DesktopUpdater {
       this.lastCheckedAt = Date.now();
       if (compareVersions(parsed.version, this.currentVersion) <= 0) {
         this.availableRelease = null;
+        await this._clearPrepared();
         return this.setStatus({
           phase: "up-to-date",
           latestVersion: parsed.version,
@@ -439,7 +448,7 @@ class DesktopUpdater {
         });
       }
       this.availableRelease = parsed;
-      return this.setStatus({
+      const nextStatus = this.setStatus({
         phase: "available",
         latestVersion: parsed.version,
         releaseUrl: parsed.releaseUrl,
@@ -447,6 +456,10 @@ class DesktopUpdater {
         message: `发现新版本 v${parsed.version}`,
         progress: 0,
       });
+      if (this.autoPrestage && (this.isPackaged || this.allowUnpackaged)) {
+        void this._startBackgroundPrepare(parsed).catch(() => {});
+      }
+      return nextStatus;
     } catch (error) {
       if (silent) {
         this.status = prevStatus;
@@ -460,6 +473,188 @@ class DesktopUpdater {
     } finally {
       this.busy = false;
     }
+  }
+
+  async _clearPrepared() {
+    this._preparePromise = null;
+    this._preparingVersion = null;
+    this._bgProgress = 0;
+    this._bgVerifying = false;
+    if (this._prepared?.stageRoot) {
+      const oldRoot = this._prepared.stageRoot;
+      this._prepared = null;
+      await fs.rm(oldRoot, { recursive: true, force: true }).catch(() => {});
+    } else {
+      this._prepared = null;
+    }
+  }
+
+  _reportStageProgress(pct, verifying, version) {
+    this._bgProgress = pct;
+    this._bgVerifying = verifying;
+    if (!this._userAwaitingInstall) return;
+    if (verifying) {
+      this.setStatus({
+        phase: "verifying",
+        progress: 100,
+        message: "下载完成，正在校验 SHA-256 并准备安装…",
+      });
+    } else {
+      this.setStatus({
+        phase: "downloading",
+        progress: pct,
+        message: `正在下载 v${version}（${pct}%）…`,
+      });
+    }
+  }
+
+  _startBackgroundPrepare(release) {
+    if (!release?.sumsAsset?.url || (!release?.zipAsset?.url && !release?.deltaAsset?.url)) {
+      return Promise.reject(new Error("该版本缺少校验清单或安装包。"));
+    }
+    if (this._prepared && this._prepared.version === release.version) {
+      return Promise.resolve(this._prepared);
+    }
+    if (this._preparePromise && this._preparingVersion === release.version) {
+      return this._preparePromise;
+    }
+
+    const targetDir = path.dirname(this.exePath);
+    const exeName = path.basename(this.exePath);
+    const parentDir = path.dirname(targetDir);
+    const stageId = randomUUID().slice(0, 8);
+    const stageRoot = path.join(parentDir, `.liuli-update-${stageId}`);
+    const backupDir = path.join(stageRoot, "backup-app");
+    const scriptPath = path.join(stageRoot, "apply-update.ps1");
+
+    this._preparingVersion = release.version;
+    this._bgProgress = 2;
+    this._bgVerifying = false;
+
+    const task = (async () => {
+      if (this._prepared?.stageRoot) {
+        await fs.rm(this._prepared.stageRoot, { recursive: true, force: true }).catch(() => {});
+        this._prepared = null;
+      }
+      try {
+        try {
+          await fs.mkdir(stageRoot, { recursive: true });
+        } catch (mkdirErr) {
+          if (mkdirErr && (mkdirErr.code === "EACCES" || mkdirErr.code === "EPERM")) {
+            throw new Error("当前安装目录无写入权限（如 Program Files），请以管理员身份运行或将琉璃移动到用户可写目录后再更新。");
+          }
+          throw mkdirErr;
+        }
+        this._reportStageProgress(2, false, release.version);
+
+        const sumsRes = await this.fetchImpl(release.sumsAsset.url, {
+          headers: { "User-Agent": `Liuli-Updater/${this.currentVersion}` },
+          signal: AbortSignal.timeout(30_000),
+        });
+        if (!sumsRes.ok) {
+          throw new Error(`下载 SHA256SUMS.txt 失败（HTTP ${sumsRes.status}）`);
+        }
+        const manifestText = await sumsRes.text();
+        this._reportStageProgress(4, false, release.version);
+
+        const downloadAndPrepareAsset = async (asset, isDelta, subdirName) => {
+          const subRoot = path.join(stageRoot, subdirName);
+          const extractDir = path.join(subRoot, "extracted");
+          const safeAssetName = normalizeAssetKey(asset.name) || "Liuli-windows.zip";
+          const zipPath = path.join(subRoot, safeAssetName);
+          await fs.mkdir(subRoot, { recursive: true });
+
+          const zipRes = await this.fetchImpl(asset.url, {
+            headers: { "User-Agent": `Liuli-Updater/${this.currentVersion}` },
+            signal: AbortSignal.timeout(300_000),
+          });
+          if (!zipRes.ok || !zipRes.body) {
+            throw new Error(`下载安装包失败（HTTP ${zipRes.status}）`);
+          }
+
+          const totalBytes = Number(zipRes.headers?.get?.("content-length")) || asset.size || 0;
+          let downloaded = 0;
+          let lastReportedPct = 4;
+          const writer = createWriteStream(zipPath);
+          if (typeof zipRes.body.getReader === "function") {
+            const reader = zipRes.body.getReader();
+            try {
+              while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                const buf = Buffer.from(value);
+                downloaded += buf.length;
+                if (!writer.write(buf)) {
+                  await new Promise((resolve) => writer.once("drain", resolve));
+                }
+                if (totalBytes > 0) {
+                  const pct = Math.min(99, Math.max(4, Math.round((downloaded / totalBytes) * 100)));
+                  if (pct !== lastReportedPct) {
+                    lastReportedPct = pct;
+                    this._reportStageProgress(pct, false, release.version);
+                  }
+                }
+              }
+            } finally {
+              await new Promise((resolve, reject) => {
+                writer.end((err) => (err ? reject(err) : resolve()));
+              });
+            }
+          } else {
+            await pipeline(zipRes.body, writer);
+          }
+
+          this._reportStageProgress(100, true, release.version);
+          await verifyAssetSha256(zipPath, asset.name, manifestText);
+          await this.extractZip(zipPath, extractDir);
+          if (isDelta) {
+            const hydratedDir = path.join(subRoot, "hydrated");
+            return hydrateWindowsDelta(extractDir, targetDir, hydratedDir, exeName);
+          }
+          return validateExtractedWindowsApp(extractDir, exeName);
+        };
+
+        const canUseDelta = Boolean(release.deltaAsset?.url) && (await nonEmptyFile(this.exePath));
+        let validatedSourceDir;
+        if (canUseDelta) {
+          try {
+            validatedSourceDir = await downloadAndPrepareAsset(release.deltaAsset, true, "delta");
+          } catch (deltaErr) {
+            if (!release.zipAsset?.url) throw deltaErr;
+            this._reportStageProgress(4, false, release.version);
+            validatedSourceDir = await downloadAndPrepareAsset(release.zipAsset, false, "fallback-full");
+          }
+        } else {
+          validatedSourceDir = await downloadAndPrepareAsset(release.zipAsset, false, "full");
+        }
+
+        const psScript = buildWindowsSwapScript({
+          pid: this.pid,
+          sourceDir: validatedSourceDir,
+          targetDir,
+          backupDir,
+          stageRoot,
+          exeName,
+        });
+        await fs.writeFile(scriptPath, "\uFEFF" + psScript, "utf8");
+
+        const prepared = { version: release.version, stageRoot, scriptPath };
+        this._prepared = prepared;
+        this._preparePromise = null;
+        this._preparingVersion = null;
+        return prepared;
+      } catch (err) {
+        await fs.rm(stageRoot, { recursive: true, force: true }).catch(() => {});
+        if (this._preparingVersion === release.version) {
+          this._preparePromise = null;
+          this._preparingVersion = null;
+        }
+        throw err;
+      }
+    })();
+
+    this._preparePromise = task;
+    return task;
   }
 
   async installUpdate() {
@@ -490,154 +685,52 @@ class DesktopUpdater {
       });
     }
 
-    const targetDir = path.dirname(this.exePath);
-    const exeName = path.basename(this.exePath);
-    const parentDir = path.dirname(targetDir);
-    const stageId = randomUUID().slice(0, 8);
-    const stageRoot = path.join(parentDir, `.liuli-update-${stageId}`);
-    const backupDir = path.join(stageRoot, "backup-app");
-    const scriptPath = path.join(stageRoot, "apply-update.ps1");
-
-    const downloadAndPrepareAsset = async (asset, isDelta, subdirName) => {
-      const subRoot = path.join(stageRoot, subdirName);
-      const extractDir = path.join(subRoot, "extracted");
-      const safeAssetName = normalizeAssetKey(asset.name) || "Liuli-windows.zip";
-      const zipPath = path.join(subRoot, safeAssetName);
-      await fs.mkdir(subRoot, { recursive: true });
-
-      const zipRes = await this.fetchImpl(asset.url, {
-        headers: { "User-Agent": `Liuli-Updater/${this.currentVersion}` },
-        signal: AbortSignal.timeout(300_000),
-      });
-      if (!zipRes.ok || !zipRes.body) {
-        throw new Error(`下载安装包失败（HTTP ${zipRes.status}）`);
-      }
-
-      const totalBytes = Number(zipRes.headers?.get?.("content-length")) || asset.size || 0;
-      let downloaded = 0;
-      let lastReportedPct = 4;
-      const writer = createWriteStream(zipPath);
-      if (typeof zipRes.body.getReader === "function") {
-        const reader = zipRes.body.getReader();
-        try {
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            const buf = Buffer.from(value);
-            downloaded += buf.length;
-            if (!writer.write(buf)) {
-              await new Promise((resolve) => writer.once("drain", resolve));
-            }
-            if (totalBytes > 0) {
-              const pct = Math.min(99, Math.max(4, Math.round((downloaded / totalBytes) * 100)));
-              if (pct !== lastReportedPct) {
-                lastReportedPct = pct;
-                this.setStatus({
-                  phase: "downloading",
-                  progress: pct,
-                  message: `正在下载 v${release.version}（${pct}%）…`,
-                });
-              }
-            }
-          }
-        } finally {
-          await new Promise((resolve, reject) => {
-            writer.end((err) => (err ? reject(err) : resolve()));
-          });
-        }
-      } else {
-        await pipeline(zipRes.body, writer);
-      }
-
-      this.setStatus({
-        phase: "verifying",
-        progress: 100,
-        message: "下载完成，正在校验 SHA-256 并准备安装…",
-      });
-      await verifyAssetSha256(zipPath, asset.name, manifestText);
-      await this.extractZip(zipPath, extractDir);
-      if (isDelta) {
-        const hydratedDir = path.join(subRoot, "hydrated");
-        return hydrateWindowsDelta(extractDir, targetDir, hydratedDir, exeName);
-      }
-      return validateExtractedWindowsApp(extractDir, exeName);
-    };
-
-    let manifestText = "";
     this.busy = true;
+    this._userAwaitingInstall = true;
     try {
-      try {
-        await fs.mkdir(stageRoot, { recursive: true });
-      } catch (mkdirErr) {
-        if (mkdirErr && (mkdirErr.code === "EACCES" || mkdirErr.code === "EPERM")) {
-          throw new Error("当前安装目录无写入权限（如 Program Files），请以管理员身份运行或将琉璃移动到用户可写目录后再更新。");
-        }
-        throw mkdirErr;
-      }
-      this.setStatus({
-        phase: "downloading",
-        message: `正在下载 v${release.version}（0%）…`,
-        progress: 2,
-      });
-
-      const sumsRes = await this.fetchImpl(release.sumsAsset.url, {
-        headers: { "User-Agent": `Liuli-Updater/${this.currentVersion}` },
-        signal: AbortSignal.timeout(30_000),
-      });
-      if (!sumsRes.ok) {
-        throw new Error(`下载 SHA256SUMS.txt 失败（HTTP ${sumsRes.status}）`);
-      }
-      manifestText = await sumsRes.text();
-      this.setStatus({
-        phase: "downloading",
-        message: `正在下载 v${release.version}（4%）…`,
-        progress: 4,
-      });
-
-      const canUseDelta = Boolean(release.deltaAsset?.url) && (await nonEmptyFile(this.exePath));
-      let validatedSourceDir;
-      if (canUseDelta) {
-        try {
-          validatedSourceDir = await downloadAndPrepareAsset(release.deltaAsset, true, "delta");
-        } catch (deltaErr) {
-          if (!release.zipAsset?.url) throw deltaErr;
+      let prepared;
+      if (
+        this._prepared &&
+        this._prepared.version === release.version &&
+        (await nonEmptyFile(this._prepared.scriptPath))
+      ) {
+        prepared = this._prepared;
+      } else {
+        const initPct = Math.max(2, this._bgProgress || 2);
+        if (this._bgVerifying) {
+          this.setStatus({
+            phase: "verifying",
+            progress: 100,
+            message: "下载完成，正在校验 SHA-256 并准备安装…",
+          });
+        } else {
           this.setStatus({
             phase: "downloading",
-            message: `正在下载完整安装包 v${release.version}（4%）…`,
-            progress: 4,
+            progress: initPct,
+            message: `正在下载 v${release.version}（${initPct === 2 ? 0 : initPct}%）…`,
           });
-          validatedSourceDir = await downloadAndPrepareAsset(release.zipAsset, false, "fallback-full");
         }
-      } else {
-        validatedSourceDir = await downloadAndPrepareAsset(release.zipAsset, false, "full");
+        prepared = await this._startBackgroundPrepare(release);
       }
 
-      const psScript = buildWindowsSwapScript({
-        pid: this.pid,
-        sourceDir: validatedSourceDir,
-        targetDir,
-        backupDir,
-        stageRoot,
-        exeName,
-      });
-      await fs.writeFile(scriptPath, "\uFEFF" + psScript, "utf8");
-
+      this._prepared = null;
       this.setStatus({
         phase: "ready-to-restart",
         progress: 100,
-        message: `校验通过，正在重启并完成升级到 v${release.version}…`,
+        message: `校验通过，正在秒级重启并完成升级到 v${release.version}…`,
       });
-      this.spawnSwap(scriptPath);
+      this.spawnSwap(prepared.scriptPath);
       this.quitApp();
       return this.getStatus();
     } catch (error) {
-      await fs.rm(stageRoot, { recursive: true, force: true }).catch(() => {});
+      await this._clearPrepared();
       return this.setStatus({
         phase: "error",
         progress: 0,
         message: error instanceof Error ? error.message : String(error),
       });
     } finally {
+      this._userAwaitingInstall = false;
       this.busy = false;
     }
   }

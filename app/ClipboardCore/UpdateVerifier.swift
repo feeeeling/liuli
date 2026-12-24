@@ -346,6 +346,7 @@ public enum BundleSwapper {
         targetAppURL: URL,
         with candidateAppURL: URL,
         requireBundledNode: Bool = false,
+        consumeCandidate: Bool = false,
         moveItem: (URL, URL) throws -> Void = { try FileManager.default.moveItem(at: $0, to: $1) }
     ) throws {
         try validateCandidateBundle(at: candidateAppURL, requireBundledNode: requireBundledNode)
@@ -358,7 +359,15 @@ public enum BundleSwapper {
         let backupURL = stageDir.appendingPathComponent("previous.app")
 
         do {
-            try dittoCopy(from: candidateAppURL, to: stagedCandidate)
+            if consumeCandidate {
+                do {
+                    try fm.moveItem(at: candidateAppURL, to: stagedCandidate)
+                } catch {
+                    try dittoCopy(from: candidateAppURL, to: stagedCandidate)
+                }
+            } else {
+                try dittoCopy(from: candidateAppURL, to: stagedCandidate)
+            }
         } catch {
             try? fm.removeItem(at: stageDir)
             throw UpdateVerificationError.swapFailed(error.localizedDescription)
@@ -629,9 +638,9 @@ public enum LocalSigningIdentity {
             ) == 0 else {
                 throw UpdateVerificationError.swapFailed("无法对更新包完成本地代码签名。")
             }
-        }
-        guard verifyDesignatedRequirement(at: appURL) else {
-            throw UpdateVerificationError.swapFailed("更新包本地签名或 Designated Requirement 校验未通过。")
+            guard verifyDesignatedRequirement(at: appURL) else {
+                throw UpdateVerificationError.swapFailed("更新包本地签名或 Designated Requirement 校验未通过。")
+            }
         }
     }
 

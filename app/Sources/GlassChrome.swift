@@ -14,6 +14,7 @@ final class FloatingGlassPanel: NSPanel {
     let kind: Kind
     var allowKey: Bool
     var locksSizeToProgrammaticFrame: Bool
+    var cornerRadius: CGFloat = LiuliTheme.panelRadius
     weak var hostingView: NSView?
 
     init(
@@ -43,13 +44,59 @@ final class FloatingGlassPanel: NSPanel {
 
     override func becomeKey() {
         super.becomeKey()
+        enforceRoundedWindowFrame()
         if let target = hostingView {
             GlassChrome.stripFocusAndScrollChrome(from: target)
-            DispatchQueue.main.async { [weak target] in
+            DispatchQueue.main.async { [weak self, weak target] in
+                self?.enforceRoundedWindowFrame()
                 if let target {
                     GlassChrome.stripFocusAndScrollChrome(from: target)
                 }
             }
+        }
+    }
+
+    override func orderFrontRegardless() {
+        enforceRoundedWindowFrame()
+        super.orderFrontRegardless()
+        if hasShadow {
+            invalidateShadow()
+        }
+    }
+
+    override func makeKeyAndOrderFront(_ sender: Any?) {
+        enforceRoundedWindowFrame()
+        super.makeKeyAndOrderFront(sender)
+        if hasShadow {
+            invalidateShadow()
+        }
+    }
+
+    override func setFrame(_ frameRect: NSRect, display flag: Bool) {
+        let sizeChanged = abs(frame.width - frameRect.width) > 0.1 || abs(frame.height - frameRect.height) > 0.1
+        super.setFrame(frameRect, display: flag)
+        enforceRoundedWindowFrame()
+        if sizeChanged {
+            contentView?.layoutSubtreeIfNeeded()
+            if hasShadow {
+                invalidateShadow()
+            }
+        }
+    }
+
+    /// Clip both `contentView` and AppKit's private `NSNextStepFrame` (`contentView?.superview`)
+    /// to continuous rounded corners (matching open-source `Maccy/FloatingPanel` & `thaw-app/Thaw`),
+    /// preventing `NSGlassEffectView`'s internal `CABackdropLayer`/`SDFLayer` from painting a
+    /// 90-degree rectangular shadow box into the 4 corners of the window backing store.
+    func enforceRoundedWindowFrame() {
+        for view in [contentView, contentView?.superview].compactMap({ $0 }) {
+            if !view.wantsLayer {
+                view.wantsLayer = true
+            }
+            view.clipsToBounds = true
+            view.layer?.cornerRadius = cornerRadius
+            view.layer?.cornerCurve = .continuous
+            view.layer?.masksToBounds = true
         }
     }
 
@@ -60,6 +107,7 @@ final class FloatingGlassPanel: NSPanel {
         }
         setFrame(frame, display: display)
         contentView?.layoutSubtreeIfNeeded()
+        enforceRoundedWindowFrame()
         if let target = hostingView {
             GlassChrome.stripFocusAndScrollChrome(from: target)
         }
@@ -120,20 +168,25 @@ enum GlassChrome {
         hosting.focusRingType = .none
         let chrome = wrap(hosting, cornerRadius: cornerRadius)
         chrome.focusRingType = .none
+        panel.cornerRadius = cornerRadius
         panel.contentView = chrome
         panel.hostingView = hosting
+        panel.enforceRoundedWindowFrame()
         stripFocusAndScrollChrome(from: hosting)
+        if panel.hasShadow {
+            panel.invalidateShadow()
+        }
         return hosting
     }
 
     /// Configure transparent floating panel properties to match the active chrome.
-    /// On macOS 26+, `NSGlassEffectView` renders its own Liquid Glass surface/elevation;
-    /// keeping legacy `NSPanel.hasShadow = true` on a borderless panel makes WindowServer
-    /// draw a rectangular gray shadow box behind the rounded corners.
+    /// Because `wrapLiquidGlass` and `enforceRoundedWindowFrame()` clip the window's alpha backing
+    /// store strictly to the continuous squircle contour (0.0 alpha outside the 16pt corner arcs),
+    /// WindowServer derives a clean, smoothly curved drop shadow with zero 90-degree corner box.
     static func configurePanel(_ panel: NSPanel) {
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = !usesLiquidGlass
+        panel.hasShadow = true
     }
 
     static func wrap(_ content: NSView, cornerRadius: CGFloat = LiuliTheme.panelRadius) -> NSView {
@@ -180,7 +233,10 @@ enum GlassChrome {
                 clippedContent.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             ])
         }
-        return glass
+        // Clip NSGlassEffectView externally inside a continuous-corner container (thaw-app/Thaw pattern):
+        // without outer clipping, NSGlassEffectView's internal CABackdropLayer & SDFLayer paint dark
+        // shadow pixels into the 4 square corners of its rectangular bounds.
+        return RoundedClipView(content: glass, cornerRadius: cornerRadius)
     }
 
     static func stripFocusAndScrollChrome(from view: NSView?) {

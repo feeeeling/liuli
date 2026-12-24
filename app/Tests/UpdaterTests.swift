@@ -216,6 +216,21 @@ import Testing
     #expect(upgraded.contains("new-v0.5.0"))
     let siblings = try fm.contentsOfDirectory(atPath: installedURL.deletingLastPathComponent().path)
     #expect(siblings == ["Liuli.app"])
+
+    // 4. Instant O(1) APFS move swap (consumeCandidate: true) moves pre-staged bundle without copying 100+ MB
+    let prestagedURL = root.appendingPathComponent("prestaged.app")
+    try makeDummyBundle(at: prestagedURL, marker: "instant-v0.5.11")
+    try BundleSwapper.atomicReplace(
+        targetAppURL: installedURL,
+        with: prestagedURL,
+        requireBundledNode: true,
+        consumeCandidate: true
+    )
+    let instantUpgraded = try String(contentsOf: installedURL.appendingPathComponent("Contents/Info.plist"), encoding: .utf8)
+    #expect(instantUpgraded.contains("instant-v0.5.11"))
+    #expect(!fm.fileExists(atPath: prestagedURL.path))
+    let siblingsAfterInstant = try fm.contentsOfDirectory(atPath: installedURL.deletingLastPathComponent().path)
+    #expect(siblingsAfterInstant == ["Liuli.app"])
 }
 
 @Test func localSigningIdentityProducesValidDesignatedRequirement() throws {

@@ -1,7 +1,9 @@
 import AppKit
 import ClipboardCore
 import ClipboardMac
+import CoreGraphics
 import Foundation
+import ScreenCaptureKit
 import SwiftUI
 
 @MainActor
@@ -457,11 +459,14 @@ enum UISmokeVerifier {
         pump(0.06)
 
         guard clipPanel.kind == .clipboardHistory,
+              clipPanel.hasShadow,
               clipPanel.locksSizeToProgrammaticFrame,
               clipPanel.minSize == clipPanel.frame.size,
               clipPanel.maxSize == clipPanel.frame.size,
               clipPanel.frame.height == 520,
-              let clipContent = clipPanel.contentView
+              let clipContent = clipPanel.contentView,
+              clipContent.layer?.cornerRadius == LiuliTheme.panelRadius,
+              clipContent.superview?.layer?.cornerRadius == LiuliTheme.panelRadius
         else {
             fputs("FAIL: ClipboardPanel unified FloatingGlassPanel invariants failed (frame=\(clipPanel.frame))\n", stderr)
             clipPanel.orderOut(nil)
@@ -574,5 +579,103 @@ enum UISmokeVerifier {
         )
         opaque.frame = NSRect(x: 0, y: 0, width: 320, height: 180)
         assertTransparentFourCorners("OpaquePlateView", view: opaque, snapshotName: nil)
+
+        // Live WindowServer GPU composite verification (when ScreenCaptureKit access is already granted):
+        // verifies NSGlassEffectView's CABackdropLayer / SDFLayer never paints a 90-degree rectangular
+        // shadow box into the 4 corners of the window bounding box, even after dynamic resizing.
+        if let session = CGSessionCopyCurrentDictionary() as? [String: Any],
+           (session["kCGSSessionOnConsoleKey"] as? Bool) != false,
+           CGPreflightScreenCaptureAccess()
+        {
+            verifyWindowServerZeroRightAngleCornerShadow()
+        }
+    }
+
+    private static func verifyWindowServerZeroRightAngleCornerShadow() {
+        let bgFrame = NSRect(x: 100, y: 120, width: 520, height: 340)
+        let bgWin = NSWindow(contentRect: bgFrame, styleMask: [.borderless], backing: .buffered, defer: false)
+        bgWin.level = .normal
+        bgWin.hasShadow = false
+        bgWin.backgroundColor = NSColor(srgbRed: 0.96, green: 0.97, blue: 0.99, alpha: 1.0)
+        bgWin.orderBack(nil)
+
+        let testPanel = GlassChrome.makePanel(
+            kind: .translationOverlay,
+            contentRect: NSRect(x: bgFrame.minX + 40, y: bgFrame.minY + 50, width: 300, height: 160),
+            level: .normal,
+            allowKey: false,
+            locksSize: false,
+            movableByBackground: true,
+            sharingType: .readOnly
+        )
+        GlassChrome.installContent(
+            VStack(alignment: .leading, spacing: 6) {
+                Text("WindowServer GPU Corner Verification")
+                    .font(.headline)
+                Spacer()
+            }.padding(16),
+            into: testPanel,
+            cornerRadius: LiuliTheme.panelRadius
+        )
+        testPanel.order(.above, relativeTo: bgWin.windowNumber)
+        // Exercise dynamic resize 300x160 -> 420x230
+        testPanel.applyProgrammaticFrame(
+            NSRect(x: bgFrame.minX + 40, y: bgFrame.minY + 50, width: 420, height: 230),
+            display: true
+        )
+        defer {
+            testPanel.orderOut(nil)
+            bgWin.orderOut(nil)
+        }
+
+        var capturedImage: CGImage?
+        var captureFinished = false
+        let bgWinID = CGWindowID(bgWin.windowNumber)
+        let panelWinID = CGWindowID(testPanel.windowNumber)
+        let primaryH = NSScreen.screens.first?.frame.height ?? 1080
+        let sourceRect = CGRect(x: bgFrame.minX, y: primaryH - bgFrame.maxY, width: bgFrame.width, height: bgFrame.height)
+
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(160))
+            if let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false),
+               let disp = content.displays.first
+            {
+                let wanted: Set<CGWindowID> = [bgWinID, panelWinID]
+                let inc = content.windows.filter { wanted.contains($0.windowID) }
+                if inc.count == 2 {
+                    let filter = SCContentFilter(display: disp, including: inc)
+                    let cfg = SCStreamConfiguration()
+                    cfg.sourceRect = sourceRect
+                    cfg.width = Int(bgFrame.width * 2)
+                    cfg.height = Int(bgFrame.height * 2)
+                    cfg.showsCursor = false
+                    capturedImage = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
+                }
+            }
+            captureFinished = true
+        }
+        let deadline = Date().addingTimeInterval(2.5)
+        while !captureFinished && Date() < deadline {
+            _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+        guard let cgImage = capturedImage else { return }
+        let rep = NSBitmapImageRep(cgImage: cgImage)
+        guard let bgColor = rep.colorAt(x: 12, y: 12)?.usingColorSpace(.sRGB) else { return }
+        let bgR = Double(bgColor.redComponent * 255)
+        // Panel inside bgFrame (2x Retina): x = 80..920 (width 840), y = (340 - 280)*2 = 120 .. 580 (height 460)
+        let cornerProbes = [
+            ("top-left-90deg", 82, 122),
+            ("top-right-90deg", 918, 122),
+            ("bottom-left-90deg", 82, 578),
+            ("bottom-right-90deg", 918, 578),
+        ]
+        for (name, px, py) in cornerProbes {
+            guard let c = rep.colorAt(x: px, y: py)?.usingColorSpace(.sRGB) else { continue }
+            let delta = abs(Double(c.redComponent * 255) - bgR)
+            if delta > 2.0 {
+                fputs("FAIL: WindowServer rendered 90-degree rectangular corner shadow at \(name) (\(px),\(py)): ΔR=\(delta)\n", stderr)
+                exit(1)
+            }
+        }
     }
 }

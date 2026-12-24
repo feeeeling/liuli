@@ -14,6 +14,16 @@ enum ProxyDiscovery {
         return result
     }
 
+    /// Returns a proxy URL ONLY when explicitly enabled in macOS System Settings (`scutil --proxy`).
+    static func explicitSystemProxyURL() -> String? {
+        systemProxyURL()
+    }
+
+    /// Returns a locally listening Clash/Surge proxy URL when System Proxy is off (e.g. TUN or manual mode).
+    static func fallbackLocalProxyURL() -> String? {
+        localClashProxy()
+    }
+
     private static func systemProxyURL() -> String? {
         guard let cf = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any] else { return nil }
         if let https = enabledProxy(cf, enableKey: "HTTPSEnable", hostKey: "HTTPSProxy", portKey: "HTTPSPort") {

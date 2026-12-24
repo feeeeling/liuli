@@ -28,7 +28,7 @@ final class AppUpdater {
     private var lastCheckedAt: Date?
 
     init() {
-        let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.5.10"
+        let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.5.11"
         self.currentVersionString = version
         self.repo = ProcessInfo.processInfo.environment["LIULI_REPO"] ?? "feeeeling/liuli"
         self.statusMessage = "当前版本 v\(version)"
@@ -68,7 +68,19 @@ final class AppUpdater {
         return lastDetectedRelease
     }
 
+    private struct PreparedUpdate {
+        let version: SemanticVersion
+        let workDir: URL
+        let candidateAppURL: URL
+    }
+
     private var lastDetectedRelease: ReleaseDescriptor?
+    private var preparedUpdate: PreparedUpdate?
+    private var backgroundPrepareTask: Task<PreparedUpdate, Error>?
+    private var backgroundPreparingVersion: SemanticVersion?
+    private var backgroundStageProgress: Double = 0
+    private var backgroundStageVerifying = false
+    private var userAwaitingInstall = false
 
     func startAutomaticChecks() {
         guard autoCheckTask == nil else { return }
@@ -90,13 +102,19 @@ final class AppUpdater {
         Task { await checkForUpdates(silent: true) }
     }
 
-    private static nonisolated func makeProxySession(delegate: URLSessionDelegate? = nil) -> URLSession? {
-        guard let raw = ProxyDiscovery.environment()["HTTPS_PROXY"] ?? ProxyDiscovery.environment()["HTTP_PROXY"],
+    private static nonisolated func makeProxySession(
+        proxyURLString: String?,
+        requestTimeout: TimeInterval = 30,
+        delegate: URLSessionDelegate? = nil
+    ) -> URLSession? {
+        guard let raw = proxyURLString,
               let proxyURL = URL(string: raw),
               let host = proxyURL.host,
               let port = proxyURL.port
         else { return nil }
         let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = requestTimeout
+        cfg.httpMaximumConnectionsPerHost = 4
         cfg.connectionProxyDictionary = [
             "HTTPEnable": 1,
             "HTTPProxy": host,
@@ -108,16 +126,43 @@ final class AppUpdater {
         return URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
     }
 
+    private static nonisolated func makeDirectSession(
+        requestTimeout: TimeInterval = 20,
+        delegate: URLSessionDelegate? = nil
+    ) -> URLSession {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = requestTimeout
+        cfg.httpMaximumConnectionsPerHost = 4
+        cfg.connectionProxyDictionary = [:]
+        return URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
+    }
+
+    /// Prefer explicit macOS System Proxy when enabled; when System Proxy is disabled (TUN / direct mode),
+    /// prefer direct full-speed connection first so local HTTP proxy port 7890 does not throttle or drop HTTP/2 streams,
+    /// falling back automatically to detected local Clash/Surge proxy if direct fails.
     private func fetchData(_ request: URLRequest) async throws -> (Data, URLResponse) {
-        if let proxySession = Self.makeProxySession() {
+        if let explicitProxy = ProxyDiscovery.explicitSystemProxyURL(),
+           let proxySession = Self.makeProxySession(proxyURLString: explicitProxy, requestTimeout: 15)
+        {
             defer { proxySession.finishTasksAndInvalidate() }
-            do {
-                return try await proxySession.data(for: request)
-            } catch {
-                // Fall back to direct/system session below
+            if let result = try? await proxySession.data(for: request) {
+                return result
             }
         }
-        return try await URLSession.shared.data(for: request)
+
+        let directSession = Self.makeDirectSession(requestTimeout: 10)
+        defer { directSession.finishTasksAndInvalidate() }
+        do {
+            return try await directSession.data(for: request)
+        } catch {
+            if let fallbackProxy = ProxyDiscovery.fallbackLocalProxyURL(),
+               let proxySession = Self.makeProxySession(proxyURLString: fallbackProxy, requestTimeout: 20)
+            {
+                defer { proxySession.finishTasksAndInvalidate() }
+                return try await proxySession.data(for: request)
+            }
+            throw error
+        }
     }
 
     private func downloadFile(
@@ -125,30 +170,47 @@ final class AppUpdater {
         expectedBytes: Int64,
         onProgress: @escaping @MainActor @Sendable (Double) -> Void
     ) async throws -> (URL, URLResponse) {
-        if ProxyDiscovery.environment()["HTTPS_PROXY"] != nil || ProxyDiscovery.environment()["HTTP_PROXY"] != nil {
+        if let explicitProxy = ProxyDiscovery.explicitSystemProxyURL() {
             do {
                 return try await Self.performStreamingDownload(
                     request: request,
                     expectedBytes: expectedBytes,
-                    useDetectedProxy: true,
+                    proxyURLString: explicitProxy,
+                    requestTimeout: 25,
                     onProgress: onProgress
                 )
             } catch {
-                // Fall back to direct URLSession if local proxy fails
+                // Fall back to direct session below
             }
         }
-        return try await Self.performStreamingDownload(
-            request: request,
-            expectedBytes: expectedBytes,
-            useDetectedProxy: false,
-            onProgress: onProgress
-        )
+
+        do {
+            return try await Self.performStreamingDownload(
+                request: request,
+                expectedBytes: expectedBytes,
+                proxyURLString: nil,
+                requestTimeout: 15,
+                onProgress: onProgress
+            )
+        } catch {
+            if let fallbackProxy = ProxyDiscovery.fallbackLocalProxyURL() {
+                return try await Self.performStreamingDownload(
+                    request: request,
+                    expectedBytes: expectedBytes,
+                    proxyURLString: fallbackProxy,
+                    requestTimeout: 30,
+                    onProgress: onProgress
+                )
+            }
+            throw error
+        }
     }
 
     private static nonisolated func performStreamingDownload(
         request: URLRequest,
         expectedBytes: Int64,
-        useDetectedProxy: Bool,
+        proxyURLString: String?,
+        requestTimeout: TimeInterval,
         onProgress: @escaping @MainActor @Sendable (Double) -> Void
     ) async throws -> (URL, URLResponse) {
         try await withCheckedThrowingContinuation { continuation in
@@ -160,10 +222,12 @@ final class AppUpdater {
                 }
             )
             let session: URLSession
-            if useDetectedProxy, let proxied = makeProxySession(delegate: delegate) {
+            if let proxyURLString,
+               let proxied = makeProxySession(proxyURLString: proxyURLString, requestTimeout: requestTimeout, delegate: delegate)
+            {
                 session = proxied
             } else {
-                session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+                session = makeDirectSession(requestTimeout: requestTimeout, delegate: delegate)
             }
             delegate.attach(session: session)
             let task = session.downloadTask(with: request)
@@ -198,12 +262,14 @@ final class AppUpdater {
             }
             let release = try ReleaseDescriptor.parse(gitHubReleaseData: data)
             lastCheckedAt = Date()
-            let current = SemanticVersion(currentVersionString) ?? SemanticVersion("0.5.10")!
+            let current = SemanticVersion(currentVersionString) ?? SemanticVersion("0.5.11")!
             if release.version > current {
                 lastDetectedRelease = release
                 phase = .available(release)
                 statusMessage = "发现新版本 v\(release.version)"
+                startBackgroundPrepareIfNeeded(for: release)
             } else {
+                clearPreparedUpdate()
                 lastDetectedRelease = nil
                 phase = .upToDate
                 statusMessage = "已是最新版本（v\(currentVersionString)）"
@@ -216,6 +282,143 @@ final class AppUpdater {
                 phase = .failed(error.localizedDescription)
                 statusMessage = error.localizedDescription
             }
+        }
+    }
+
+    private func clearPreparedUpdate() {
+        backgroundPrepareTask?.cancel()
+        backgroundPrepareTask = nil
+        backgroundPreparingVersion = nil
+        backgroundStageProgress = 0
+        backgroundStageVerifying = false
+        if let prev = preparedUpdate {
+            try? FileManager.default.removeItem(at: prev.workDir)
+            preparedUpdate = nil
+        }
+    }
+
+    /// Antigravity / Codex-style silent background pre-staging:
+    /// As soon as a newer release is discovered, download, verify SHA-256, extract, hydrate `runtime/node`,
+    /// and sign the candidate bundle silently in the background so clicking the blue `↑` badge swaps in < 0.2s.
+    @discardableResult
+    private func startBackgroundPrepareIfNeeded(for release: ReleaseDescriptor) -> Task<PreparedUpdate, Error>? {
+        let targetAppURL = Bundle.main.bundleURL
+        guard targetAppURL.pathExtension == "app" else { return nil }
+        let parentDir = targetAppURL.deletingLastPathComponent()
+        guard FileManager.default.isWritableFile(atPath: parentDir.path) else { return nil }
+
+        if let ready = preparedUpdate {
+            if ready.version == release.version,
+               FileManager.default.fileExists(atPath: ready.candidateAppURL.path)
+            {
+                return Task { ready }
+            }
+            clearPreparedUpdate()
+        }
+
+        if let existingTask = backgroundPrepareTask, backgroundPreparingVersion == release.version {
+            return existingTask
+        }
+
+        backgroundPrepareTask?.cancel()
+        backgroundPreparingVersion = release.version
+        backgroundStageProgress = 0.02
+        backgroundStageVerifying = false
+
+        let task = Task { @MainActor [weak self] () throws -> PreparedUpdate in
+            guard let self else { throw CancellationError() }
+            let localNodeVersion = LocalNodeRuntime.detectVersion(in: targetAppURL)
+            guard let primaryChoice = release.preferredMacAsset(localNodeVersion: localNodeVersion) else {
+                throw UpdateVerificationError.missingMacAsset
+            }
+            guard let sumsAsset = release.checksumAsset else {
+                throw UpdateVerificationError.missingChecksumAsset
+            }
+
+            let workDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("liuli-update-\(UUID().uuidString)", isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
+
+                var sumsReq = URLRequest(url: sumsAsset.downloadURL)
+                sumsReq.timeoutInterval = 25
+                sumsReq.setValue("Liuli-Updater/\(self.currentVersionString)", forHTTPHeaderField: "User-Agent")
+                let (sumsData, sumsResp) = try await self.fetchData(sumsReq)
+                if let http = sumsResp as? HTTPURLResponse, !(200 ... 299).contains(http.statusCode) {
+                    throw NSError(
+                        domain: "LiuliUpdater",
+                        code: http.statusCode,
+                        userInfo: [NSLocalizedDescriptionKey: "下载 SHA256SUMS.txt 失败（HTTP \(http.statusCode)）"]
+                    )
+                }
+                let manifestText = String(data: sumsData, encoding: .utf8) ?? ""
+                self.reportStageProgress(0.04, verifying: false, versionText: release.version.description)
+
+                let releaseVersionText = release.version.description
+                let extractedAppURL: URL
+                do {
+                    extractedAppURL = try await self.downloadVerifyAndPrepareCandidate(
+                        asset: primaryChoice.asset,
+                        isDelta: primaryChoice.isDelta,
+                        manifestText: manifestText,
+                        stageSubdir: workDir.appendingPathComponent("primary", isDirectory: true),
+                        targetAppURL: targetAppURL,
+                        releaseVersionText: releaseVersionText
+                    )
+                } catch {
+                    if primaryChoice.isDelta,
+                       let fullAsset = release.macZipAsset,
+                       fullAsset.name != primaryChoice.asset.name
+                    {
+                        self.reportStageProgress(0.04, verifying: false, versionText: releaseVersionText)
+                        extractedAppURL = try await self.downloadVerifyAndPrepareCandidate(
+                            asset: fullAsset,
+                            isDelta: false,
+                            manifestText: manifestText,
+                            stageSubdir: workDir.appendingPathComponent("fallback-full", isDirectory: true),
+                            targetAppURL: targetAppURL,
+                            releaseVersionText: releaseVersionText
+                        )
+                    } else {
+                        throw error
+                    }
+                }
+
+                let prepared = PreparedUpdate(
+                    version: release.version,
+                    workDir: workDir,
+                    candidateAppURL: extractedAppURL
+                )
+                self.preparedUpdate = prepared
+                self.backgroundPrepareTask = nil
+                self.backgroundPreparingVersion = nil
+                return prepared
+            } catch {
+                try? FileManager.default.removeItem(at: workDir)
+                if self.backgroundPreparingVersion == release.version {
+                    self.backgroundPrepareTask = nil
+                    self.backgroundPreparingVersion = nil
+                }
+                throw error
+            }
+        }
+        backgroundPrepareTask = task
+        return task
+    }
+
+    private func reportStageProgress(_ fraction: Double, verifying: Bool, versionText: String) {
+        let clamped = min(1.0, max(0.02, fraction))
+        backgroundStageProgress = clamped
+        backgroundStageVerifying = verifying
+        guard userAwaitingInstall else { return }
+        downloadProgress = clamped
+        if verifying {
+            phase = .verifying
+            statusMessage = "下载完成，正在校验 SHA-256 并准备安装…"
+        } else {
+            phase = .downloading
+            let pct = Int((clamped * 100).rounded())
+            statusMessage = "正在下载 v\(versionText)（\(pct)%）…"
         }
     }
 
@@ -233,21 +436,6 @@ final class AppUpdater {
             onError?(msg)
             return
         }
-        let localNodeVersion = LocalNodeRuntime.detectVersion(in: targetAppURL)
-        guard let primaryChoice = release.preferredMacAsset(localNodeVersion: localNodeVersion) else {
-            let msg = UpdateVerificationError.missingMacAsset.localizedDescription
-            phase = .failed(msg)
-            statusMessage = msg
-            onError?(msg)
-            return
-        }
-        guard let sumsAsset = release.checksumAsset else {
-            let msg = UpdateVerificationError.missingChecksumAsset.localizedDescription
-            phase = .failed(msg)
-            statusMessage = msg
-            onError?(msg)
-            return
-        }
         let parentDir = targetAppURL.deletingLastPathComponent()
         guard FileManager.default.isWritableFile(atPath: parentDir.path) else {
             let msg = "当前应用所在目录（\(parentDir.path)）不可写，请先将 琉璃.app 移至「应用程序」目录后再更新。"
@@ -257,74 +445,54 @@ final class AppUpdater {
             return
         }
 
-        let workDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("liuli-update-\(UUID().uuidString)", isDirectory: true)
+        userAwaitingInstall = true
+        defer { userAwaitingInstall = false }
 
         do {
-            try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
-
-            phase = .downloading
-            downloadProgress = 0.02
-            statusMessage = "正在下载 v\(release.version)（0%）…"
-
-            var sumsReq = URLRequest(url: sumsAsset.downloadURL)
-            sumsReq.timeoutInterval = 30
-            sumsReq.setValue("Liuli-Updater/\(currentVersionString)", forHTTPHeaderField: "User-Agent")
-            let (sumsData, sumsResp) = try await fetchData(sumsReq)
-            if let http = sumsResp as? HTTPURLResponse, !(200 ... 299).contains(http.statusCode) {
-                throw NSError(
-                    domain: "LiuliUpdater",
-                    code: http.statusCode,
-                    userInfo: [NSLocalizedDescriptionKey: "下载 SHA256SUMS.txt 失败（HTTP \(http.statusCode)）"]
-                )
-            }
-            let manifestText = String(data: sumsData, encoding: .utf8) ?? ""
-            downloadProgress = max(downloadProgress, 0.04)
-
-            let releaseVersionText = release.version.description
-            let extractedAppURL: URL
-            do {
-                extractedAppURL = try await downloadVerifyAndPrepareCandidate(
-                    asset: primaryChoice.asset,
-                    isDelta: primaryChoice.isDelta,
-                    manifestText: manifestText,
-                    stageSubdir: workDir.appendingPathComponent("primary", isDirectory: true),
-                    targetAppURL: targetAppURL,
-                    releaseVersionText: releaseVersionText
-                )
-            } catch {
-                if primaryChoice.isDelta, let fullAsset = release.macZipAsset, fullAsset.name != primaryChoice.asset.name {
-                    phase = .downloading
-                    downloadProgress = 0.04
-                    statusMessage = "正在下载完整更新包 v\(releaseVersionText)（4%）…"
-                    extractedAppURL = try await downloadVerifyAndPrepareCandidate(
-                        asset: fullAsset,
-                        isDelta: false,
-                        manifestText: manifestText,
-                        stageSubdir: workDir.appendingPathComponent("fallback-full", isDirectory: true),
-                        targetAppURL: targetAppURL,
-                        releaseVersionText: releaseVersionText
-                    )
+            let prepared: PreparedUpdate
+            if let ready = preparedUpdate,
+               ready.version == release.version,
+               FileManager.default.fileExists(atPath: ready.candidateAppURL.path)
+            {
+                prepared = ready
+            } else {
+                // Attach seamlessly to an already-running background pre-download (or start one if needed)
+                let initialProgress = max(0.04, backgroundStageProgress)
+                downloadProgress = initialProgress
+                if backgroundStageVerifying {
+                    phase = .verifying
+                    statusMessage = "下载完成，正在校验 SHA-256 并准备安装…"
                 } else {
-                    throw error
+                    phase = .downloading
+                    let pct = Int((initialProgress * 100).rounded())
+                    statusMessage = "正在下载 v\(release.version)（\(pct)%）…"
                 }
+                guard let task = startBackgroundPrepareIfNeeded(for: release) else {
+                    throw UpdateVerificationError.missingMacAsset
+                }
+                prepared = try await task.value
             }
 
+            downloadProgress = 1.0
             phase = .installing
-            statusMessage = "校验通过，正在原子替换并重启琉璃…"
+            statusMessage = "校验通过，正在秒级替换并重启琉璃…"
 
+            let candidateURL = prepared.candidateAppURL
+            let workDir = prepared.workDir
+            preparedUpdate = nil
             try await Task.detached(priority: .userInitiated) {
                 try BundleSwapper.atomicReplace(
                     targetAppURL: targetAppURL,
-                    with: extractedAppURL,
-                    requireBundledNode: true
+                    with: candidateURL,
+                    requireBundledNode: true,
+                    consumeCandidate: true
                 )
             }.value
 
             try? FileManager.default.removeItem(at: workDir)
             relaunchInstalledApp(at: targetAppURL)
         } catch {
-            try? FileManager.default.removeItem(at: workDir)
+            clearPreparedUpdate()
             downloadProgress = 0
             phase = .failed(error.localizedDescription)
             statusMessage = error.localizedDescription
@@ -348,11 +516,8 @@ final class AppUpdater {
             zipReq,
             expectedBytes: asset.size
         ) { [weak self] fraction in
-            guard let self, self.phase == .downloading else { return }
-            let clamped = min(1.0, max(0.04, fraction))
-            self.downloadProgress = clamped
-            let pct = Int((clamped * 100).rounded())
-            self.statusMessage = "正在下载 v\(releaseVersionText)（\(pct)%）…"
+            guard let self else { return }
+            self.reportStageProgress(fraction, verifying: false, versionText: releaseVersionText)
         }
         if let http = zipResp as? HTTPURLResponse, !(200 ... 299).contains(http.statusCode) {
             try? FileManager.default.removeItem(at: downloadedTempURL)
@@ -367,9 +532,7 @@ final class AppUpdater {
         let zipURL = stageSubdir.appendingPathComponent(safeName.isEmpty ? "Liuli-macos.zip" : safeName)
         try FileManager.default.moveItem(at: downloadedTempURL, to: zipURL)
 
-        downloadProgress = 1.0
-        phase = .verifying
-        statusMessage = "下载完成，正在校验 SHA-256 并重签安装…"
+        reportStageProgress(1.0, verifying: true, versionText: releaseVersionText)
 
         return try await Task.detached(priority: .userInitiated) { () throws -> URL in
             _ = try SHA256Manifest.verify(

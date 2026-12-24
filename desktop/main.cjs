@@ -1210,6 +1210,7 @@ else {
       updater = new DesktopUpdater({
         currentVersion: app.getVersion(),
         isPackaged: app.isPackaged,
+        autoPrestage: app.isPackaged,
         exePath: process.execPath,
         fetchImpl: typeof net?.fetch === "function" ? (url, init) => net.fetch(url, init) : globalThis.fetch,
         quitApp: () => app.quit(),

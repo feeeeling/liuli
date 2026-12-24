@@ -99,7 +99,6 @@ await writeFile(path.join(dstPi, "package.json"), JSON.stringify(piPkg, null, 2)
 
 await copyFiltered(path.join(srcPi, "dist", "bundle"), path.join(dstPi, "dist", "bundle"));
 await copyFiltered(path.join(srcPi, "dist", "modes", "interactive", "theme"), path.join(dstPi, "dist", "modes", "interactive", "theme"));
-await copyFiltered(path.join(srcPi, "dist", "modes", "interactive", "assets"), path.join(dstPi, "dist", "modes", "interactive", "assets"));
 await copyFiltered(path.join(srcPi, "schemas"), path.join(dstPi, "schemas"));
 await copyFiltered(
   path.join(srcPi, "node_modules", "@silvia-odwyer", "photon-node"),

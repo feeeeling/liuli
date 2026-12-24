@@ -342,3 +342,80 @@ test("DesktopUpdater silent background auto-check ignores offline failures and s
   assert.equal(onlineRes.hasUpdate, true);
   assert.equal(onlineRes.latestVersion, "0.6.0");
 });
+
+test("DesktopUpdater autoPrestage downloads and stages silently in background for instant click-to-install", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "liuli-updater-prestage-"));
+  try {
+    const appDir = path.join(root, "Liuli-win32-x64");
+    await fs.mkdir(appDir, { recursive: true });
+    const exePath = path.join(appDir, "Liuli.exe");
+    await fs.writeFile(exePath, "old-exe");
+
+    const deltaBytes = Buffer.from("prestaged-windows-delta", "utf8");
+    const deltaSha = createHash("sha256").update(deltaBytes).digest("hex");
+    let downloadCalls = 0;
+    let quitCalled = false;
+    const statuses = [];
+
+    const updater = new DesktopUpdater({
+      currentVersion: "0.5.9",
+      arch: "x64",
+      electronVersion: "45.0.0",
+      isPackaged: true,
+      autoPrestage: true,
+      exePath,
+      pid: 34567,
+      onChange: (s) => statuses.push(s.phase),
+      fetchImpl: async (url) => {
+        if (url.endsWith("/releases/latest")) {
+          return new Response(
+            JSON.stringify({
+              tag_name: "v0.5.11",
+              html_url: "https://github.com/feeeeling/liuli/releases/tag/v0.5.11",
+              body: "Instant pre-staged update",
+              assets: [
+                {
+                  name: "liuli-delta-windows-x64-electron-45.0.0.zip",
+                  browser_download_url: "https://example.invalid/delta.zip",
+                  size: deltaBytes.length,
+                },
+                {
+                  name: "SHA256SUMS.txt",
+                  browser_download_url: "https://example.invalid/SHA256SUMS.txt",
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith("/SHA256SUMS.txt")) {
+          return new Response(`${deltaSha}  liuli-delta-windows-x64-electron-45.0.0.zip\n`, { status: 200 });
+        }
+        downloadCalls += 1;
+        return new Response(deltaBytes, { status: 200 });
+      },
+      extractZip: async (_zipPath, destDir) => {
+        await fs.mkdir(path.join(destDir, "resources", "daemon", "dist"), { recursive: true });
+        await fs.writeFile(path.join(destDir, "resources", "app.asar"), "new-asar");
+        await fs.writeFile(path.join(destDir, "resources", "daemon", "dist", "index.mjs"), "export default 1;");
+      },
+      spawnSwap: () => {},
+      quitApp: () => {
+        quitCalled = true;
+      },
+    });
+
+    const checkRes = await updater.checkForUpdates({ silent: true });
+    assert.equal(checkRes.phase, "available");
+    await updater._preparePromise;
+    assert.equal(downloadCalls, 1, "delta archive must already be downloaded silently before user clicks upgrade");
+    assert.deepEqual(statuses, ["available"], "background pre-staging must not disturb UI phase");
+
+    const installRes = await updater.installUpdate();
+    assert.equal(installRes.phase, "ready-to-restart");
+    assert.equal(downloadCalls, 1, "clicking upgrade must swap immediately without re-downloading");
+    assert.equal(quitCalled, true);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
