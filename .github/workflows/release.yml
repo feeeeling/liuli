@@ -117,3 +117,21 @@ jobs:
           body_path: RELEASE_NOTES.md
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || steps.version.outputs.tag }}
           fail_on_unmatched_files: true
+      - name: Sync Homebrew Tap if token configured
+        if: env.HOMEBREW_TAP_TOKEN != ''
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          MAC_SHA="$(awk '$2 == "Liuli-macos-arm64.zip" || $2 == "*Liuli-macos-arm64.zip" { print tolower($1); exit }' release-assets/SHA256SUMS.txt)"
+          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/feeeeling/homebrew-tap.git" /tmp/homebrew-tap
+          bash scripts/render-homebrew-cask.sh "$RELEASE_TAG" "$MAC_SHA" /tmp/homebrew-tap/Casks/liuli.rb
+          cd /tmp/homebrew-tap
+          if ! git diff --quiet -- Casks/liuli.rb; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add Casks/liuli.rb
+            git commit -m "chore(liuli): bump to ${RELEASE_TAG}"
+            git push origin HEAD
+          fi
