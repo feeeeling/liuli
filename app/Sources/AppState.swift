@@ -19,6 +19,7 @@ final class AppState {
     let updater = AppUpdater()
     var settingsTab: SettingsTab = .general
     var sourceFocusNonce = 0
+    var followUpFocusNonce = 0
     var mode: TaskMode = .translate
     var targetLang: TargetLang = .zh
     var panelFontScale: PanelFontScale = .standard
@@ -77,6 +78,7 @@ final class AppState {
     var onShowPanel: (() -> Void)?
     var onHidePanel: ((Bool) -> Void)?
     var onFollowUpOpen: (() -> Void)?
+    var onFocusFollowUp: (() -> Void)?
     var openSettings: (() -> Void)?
     var onHotKeysChanged: (() -> Void)?
     var onPanelResizeReset: (() -> Void)?
@@ -344,6 +346,21 @@ final class AppState {
         Task { await silentOCRAsync() }
     }
 
+    func stopStreaming() {
+        guard isStreaming else { return }
+        cancelStream(abortDaemon: true)
+        status = daemonConnected ? "已连接 \(modelName)" : "已停止"
+    }
+
+    func focusDirectFollowUpIfReady() {
+        let hasResult = !(mode == .ocr && resultText.isEmpty ? sourceText : resultText)
+            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard isPanelVisible, !isStreaming, !isEditingSource, hasResult else { return }
+        needsKeyWindow = true
+        followUpFocusNonce &+= 1
+        onFocusFollowUp?()
+    }
+
     func retry() {
         Task { await runCurrentTask(bypassCache: true) }
     }
@@ -456,7 +473,10 @@ final class AppState {
         screenshot = nil
         isEditingSource = false
         resetFollowUp()
+        needsKeyWindow = true
+        followUpFocusNonce &+= 1
         showPanel()
+        onFocusFollowUp?()
     }
 
     func expandFollowUp() {
@@ -477,6 +497,14 @@ final class AppState {
         let question = followUpDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty, !isStreaming else { return }
         followUpDraft = ""
+        if !followUpOpen {
+            lockedStreamPanelWidth = LiuliTheme.widePanelWidth
+            followUpOpen = true
+            needsKeyWindow = true
+            NSApp.activate(ignoringOtherApps: true)
+            showPanel()
+            onFollowUpOpen?()
+        }
         followUpMessages.append(
             FollowUpMessage(id: UUID().uuidString, role: .user, text: question)
         )
@@ -784,6 +812,7 @@ final class AppState {
                 self.streamingFollowUp = false
                 self.canContinueSession = true
                 self.status = self.daemonConnected ? "已连接 \(self.modelName)" : "完成"
+                self.focusDirectFollowUpIfReady()
             } catch is CancellationError {
                 guard self.streamGeneration == token else { return }
                 self.isStreaming = false
@@ -1047,6 +1076,7 @@ final class AppState {
                         source: self.sourceText, result: self.resultText, targetLang: request.targetLang
                     ))
                 }
+                self.focusDirectFollowUpIfReady()
             } catch is CancellationError {
                 guard self.streamGeneration == token else { return }
                 self.isStreaming = false

@@ -19,17 +19,27 @@ enum TaskMode: String, CaseIterable, Identifiable, Codable, Sendable {
 }
 
 enum TargetLang: String, CaseIterable, Identifiable, Sendable {
-    case auto, zh, en, ja, ko
+    case auto
+    case zh
+    case en
+    case ja
+    case ko
+    case fr
+    case de
+    case zhTW = "zh-TW"
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .auto: "自动"
-        case .zh: "中文"
+        case .zh: "简体中文"
         case .en: "English"
         case .ja: "日本語"
         case .ko: "한국어"
+        case .fr: "Français"
+        case .de: "Deutsch"
+        case .zhTW: "繁體中文"
         }
     }
 }

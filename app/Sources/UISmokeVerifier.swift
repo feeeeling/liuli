@@ -141,6 +141,7 @@ enum UISmokeVerifier {
         ]
         state.isStreaming = false
         state.canContinueSession = true
+        state.focusDirectFollowUpIfReady()
         pump(0.14)
         saveSnapshot("01-primary-translated.png")
 
@@ -149,9 +150,14 @@ enum UISmokeVerifier {
             if let savedManualSize { state.panelManualSize = savedManualSize }
             exit(1)
         }
+        guard findComposerTextField(in: panel.contentView) != nil else {
+            fputs("FAIL: Finished primary translation must directly display '继续追问' composer without clicking '>'\n", stderr)
+            exit(1)
+        }
         let primaryFrame = panel.frame
 
-        // 2. Open Follow-Up ('>' button action) and start 120Hz frame + composer sampler
+        // 2. Submit first Follow-Up directly from inline composer (no '>' button step!) and start 120Hz frame + composer sampler
+        state.lockedStreamPanelWidth = LiuliTheme.widePanelWidth
         state.followUpOpen = true
         state.needsKeyWindow = true
         state.showPanel()
@@ -515,6 +521,28 @@ enum UISmokeVerifier {
             exit(1)
         }
         _ = overlayController
+
+        // Headless in-memory verification that finished primary translation directly mounts '继续追问' without '>' button
+        state.mode = .translate
+        state.sourceText = "Direct follow-up composer verification"
+        state.resultText = "译后直出追问输入框无头验证"
+        state.isStreaming = false
+        state.isEditingSource = false
+        state.followUpOpen = false
+        let directHost = NSHostingView(rootView: OverlayRoot(state: state) { _ in })
+        directHost.frame = NSRect(x: 0, y: 0, width: LiuliTheme.panelWidth, height: 260)
+        directHost.layoutSubtreeIfNeeded()
+        pump(0.04)
+        directHost.layoutSubtreeIfNeeded()
+        func hasFollowUpField(_ view: NSView?) -> Bool {
+            guard let view else { return false }
+            if let tf = view as? NSTextField, tf.placeholderString == "继续追问" { return true }
+            return view.subviews.contains(where: hasFollowUpField)
+        }
+        if !hasFollowUpField(directHost) {
+            fputs("FAIL: Primary translation card did not mount '继续追问' composer inline when followUpOpen == false\n", stderr)
+            exit(1)
+        }
 
         // Also verify FrostedPlateView and OpaquePlateView edge-to-edge fill never leak square borders into corners
         let edgeToEdgeFill = NSHostingView(

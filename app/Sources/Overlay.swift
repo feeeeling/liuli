@@ -23,6 +23,9 @@ final class OverlayPanelController {
         state.onFollowUpOpen = { [weak self] in
             self?.openFollowUpLayout()
         }
+        state.onFocusFollowUp = { [weak self] in
+            self?.activateAndFocusFollowUp()
+        }
     }
 
     func show() {
@@ -48,6 +51,8 @@ final class OverlayPanelController {
             panel.makeKeyAndOrderFront(nil)
             if state.isEditingSource {
                 focusSourceEditorIfNeeded(in: panel)
+            } else {
+                focusFollowUpFieldIfNeeded(in: panel)
             }
         }
         if panel.alphaValue < 1 || !panel.isVisible {
@@ -61,12 +66,56 @@ final class OverlayPanelController {
         } else {
             panel.orderFrontRegardless()
         }
-        if state.needsKeyWindow, state.isEditingSource {
+        if state.needsKeyWindow {
             DispatchQueue.main.async { [weak self, weak panel] in
-                guard let self, let panel, self.state.isPanelVisible, self.state.isEditingSource else { return }
-                self.focusSourceEditorIfNeeded(in: panel)
+                guard let self, let panel, self.state.isPanelVisible else { return }
+                if self.state.isEditingSource {
+                    self.focusSourceEditorIfNeeded(in: panel)
+                } else {
+                    self.focusFollowUpFieldIfNeeded(in: panel)
+                }
             }
         }
+    }
+
+    func activateAndFocusFollowUp() {
+        guard state.isPanelVisible, !state.isEditingSource else { return }
+        let panel = ensurePanel()
+        panel.allowKey = true
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+        focusFollowUpFieldIfNeeded(in: panel)
+        DispatchQueue.main.async { [weak self, weak panel] in
+            guard let self, let panel, self.state.isPanelVisible, !self.state.isEditingSource else { return }
+            self.focusFollowUpFieldIfNeeded(in: panel)
+        }
+    }
+
+    private func focusFollowUpFieldIfNeeded(in panel: OverlayPanel) {
+        guard !state.isEditingSource, !state.isStreaming else { return }
+        panel.contentView?.layoutSubtreeIfNeeded()
+        if let editor = panel.firstResponder as? NSTextView,
+           let owner = editor.delegate as? NSTextField,
+           owner.placeholderString == "继续追问"
+        {
+            return
+        }
+        if let tf = Self.findFollowUpTextField(in: hosting) {
+            panel.makeFirstResponder(tf)
+        }
+    }
+
+    private static func findFollowUpTextField(in root: NSView?) -> NSTextField? {
+        guard let root else { return nil }
+        if let tf = root as? NSTextField, tf.placeholderString == "继续追问" {
+            return tf
+        }
+        for sub in root.subviews {
+            if let found = findFollowUpTextField(in: sub) {
+                return found
+            }
+        }
+        return nil
     }
 
     private func focusSourceEditorIfNeeded(in panel: OverlayPanel) {
@@ -412,8 +461,8 @@ struct OverlayView: View {
                 if fillsWindow {
                     Spacer(minLength: 0)
                 }
-                if showsExpandButton {
-                    expandButton
+                if showsInlineFollowUpComposer {
+                    followUpComposer
                 }
                 if let error = state.lastError, !error.isEmpty {
                     errorBanner(error)
@@ -948,24 +997,11 @@ struct OverlayView: View {
         return streamingPrimary ? body + "▍" : body
     }
 
-    private var showsExpandButton: Bool {
+    private var showsInlineFollowUpComposer: Bool {
         !state.followUpOpen
             && !state.isStreaming
+            && !state.isEditingSource
             && !displayResult.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    private var expandButton: some View {
-        Button {
-            state.expandFollowUp()
-        } label: {
-            Text(">")
-                .font(.system(size: 13, weight: .semibold, design: .rounded))
-                .foregroundStyle(Color.secondary)
-                .frame(width: 22, height: 22)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help("简要解释，并可继续追问")
     }
 
     @ViewBuilder
@@ -990,7 +1026,7 @@ struct OverlayView: View {
                 } else {
                     FollowUpAssistantRow(
                         message: message,
-                        label: index == 0 ? "解释" : "回答",
+                        label: (index == 0 && message.role == .assistant) ? "解释" : "回答",
                         isLast: isLast,
                         streaming: streaming,
                         displayRaw: followUpDisplay(message, isLast: isLast),
@@ -1030,13 +1066,20 @@ struct OverlayView: View {
         )
         .layoutPriority(2)
         .onAppear {
-            followUpFocused = true
+            if !state.isEditingSource {
+                followUpFocused = true
+            }
+        }
+        .onChange(of: state.followUpFocusNonce) { _, _ in
+            if !state.isEditingSource {
+                followUpFocused = true
+            }
         }
         .onChange(of: state.followUpOpen) { _, open in
             if open { followUpFocused = true }
         }
         .onChange(of: state.isStreaming) { _, streaming in
-            if !streaming, state.followUpOpen {
+            if !streaming, (state.followUpOpen || showsInlineFollowUpComposer) {
                 followUpFocused = true
             }
         }
@@ -1062,6 +1105,17 @@ struct OverlayView: View {
                 ProgressView()
                     .controlSize(.small)
                     .scaleEffect(0.85)
+                Button {
+                    state.stopStreaming()
+                } label: {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(Color.secondary)
+                        .frame(width: 16, height: 16)
+                        .background(Circle().fill(Color.primary.opacity(0.07)))
+                }
+                .buttonStyle(.plain)
+                .help("停止生成")
             }
             if state.updater.isInstallingUpdate || state.updater.availableRelease != nil {
                 panelUpgradeButton
@@ -1131,8 +1185,16 @@ struct OverlayView: View {
         Menu {
             ForEach(TargetLang.allCases) { lang in
                 Button {
+                    let changed = state.targetLang != lang
                     state.targetLang = lang
                     state.persist()
+                    if changed,
+                       !state.isStreaming,
+                       !state.isEditingSource,
+                       (!state.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || state.screenshot != nil)
+                    {
+                        state.retry()
+                    }
                 } label: {
                     if lang == state.targetLang {
                         Label(lang.title, systemImage: "checkmark")

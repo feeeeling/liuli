@@ -14,7 +14,7 @@ html, body { background: transparent; overflow: hidden; }
 #context-badge-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .context-dismiss { border: 0; background: transparent; color: var(--secondary); padding: 0 2px; font-size: 12px; line-height: 1; border-radius: 50%; }
 .context-dismiss:hover:enabled { color: var(--text); background: var(--hover); }
-.icon-button, .inline-icon, .expand-button, .stop-button { display: inline-grid; place-items: center; border: 0; background: transparent; color: var(--secondary); padding: 0; border-radius: 50%; }
+.icon-button, .inline-icon, .stop-button { display: inline-grid; place-items: center; border: 0; background: transparent; color: var(--secondary); padding: 0; border-radius: 50%; }
 .icon-button { width: 22px; height: 22px; flex-shrink: 0; }
 .icon-button svg { width: 13px; height: 13px; }
 .icon-button[aria-pressed="true"] { color: var(--accent); background: #007aff12; }
@@ -28,7 +28,7 @@ html, body { background: transparent; overflow: hidden; }
 .inline-icon.speaking .icon-speak { display: none; }
 .inline-icon.speaking .icon-stop { display: block; stroke: none; }
 .inline-icon.captured { color: var(--accent); }
-.icon-button:hover:enabled, .inline-icon:hover:enabled, .expand-button:hover:enabled, .stop-button:hover:enabled { background: var(--hover); color: var(--text); }
+.icon-button:hover:enabled, .inline-icon:hover:enabled, .stop-button:hover:enabled { background: var(--hover); color: var(--text); }
 .source-section { flex-shrink: 0; min-height: 0; max-height: 210px; overflow-y: auto; }
 .section-heading { display: flex; align-items: center; gap: 6px; min-height: 18px; color: var(--secondary); font-size: 11px; font-weight: 600; flex-shrink: 0; }
 .mode-badge { margin-left: auto; font-size: 10px; font-weight: 400; }
@@ -92,8 +92,6 @@ textarea::placeholder { color: var(--tertiary); }
 .vocab-example { border-top: 1px solid var(--line); padding-top: 5px; display: flex; flex-direction: column; gap: 2px; font-size: 11.5px; }
 .vocab-example-src { font-style: italic; color: var(--text); }
 .vocab-example-tr { font-size: 11px; color: var(--secondary); }
-.result-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
-.expand-button { width: 22px; height: 22px; border-radius: 6px; font-size: 20px; line-height: 1; }
 #followup-form { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; background: var(--subtle); flex-shrink: 0; }
 #followup { flex: 1; min-width: 0; background: transparent; border: 0; padding: 2px 0; font-size: var(--font-body, 13px); outline: none; }
 #ask { width: 18px; height: 18px; }
@@ -141,4 +139,3 @@ footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px
 .captured-view.latex-view .source-section, .captured-view.ocr-view .source-section { display: none; }
 
 .model-picker option, .model-picker optgroup { background: var(--settings); color: var(--text); }
-.result-actions:has(#explain[hidden]) { display: none; }

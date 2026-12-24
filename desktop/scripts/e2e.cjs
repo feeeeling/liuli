@@ -385,21 +385,26 @@ test(
       await application.evaluate(({ clipboard }) => clipboard.readText()),
       "你好，世界。",
     );
-    await panel.locator("#explain").click();
-    await panel.waitForFunction(() => !document.getElementById("followup-form").hidden && document.getElementById("stop").hidden);
+    assert.equal(await panel.locator("#explain").count(), 0, "arrow expand button is removed in favor of direct follow-up");
+    await panel.waitForFunction(
+      () =>
+        !document.getElementById("followup-form").hidden &&
+        document.activeElement === document.getElementById("followup") &&
+        document.getElementById("stop").hidden,
+    );
     await panel.locator("#followup").fill("解释一下这个词");
     await panel.locator("#followup").press("Enter");
     await panel.waitForFunction(() => document.getElementById("stop").hidden);
-    assert.equal(requests.length, 3);
+    assert.equal(requests.length, 2);
     assert.ok(
-      requests[2].messages.some((message) => message.role === "assistant"),
+      requests[1].messages.some((message) => message.role === "assistant"),
     );
-    assert.equal(await panel.locator("#primary-result").textContent(), "你好，世界。", "explaining and asking must retain the original translation");
-    assert.equal(await panel.locator(".chat-message.assistant").count(), 2);
+    assert.equal(await panel.locator("#primary-result").textContent(), "你好，世界。", "direct follow-up must retain the original translation");
+    assert.equal(await panel.locator(".chat-message.assistant").count(), 1);
     assert.equal(await panel.locator(".chat-message.user").innerText(), "你\n解释一下这个词");
     await panel.locator("#followup").fill("CHAT_SCROLL_TEST 请详细解释");
     await panel.locator("#followup").press("Enter");
-    await panel.waitForFunction(() => document.getElementById("stop").hidden && document.querySelectorAll(".chat-message.assistant").length === 3);
+    await panel.waitForFunction(() => document.getElementById("stop").hidden && document.querySelectorAll(".chat-message.assistant").length === 2);
     await settlePanel();
     assert.ok(await panel.locator("#result").evaluate(el => el.scrollHeight > el.clientHeight + 200), "conversation history must scroll within the finite panel");
     const originalMessages = await panel.locator(".chat-text").allTextContents();
@@ -411,7 +416,7 @@ test(
     assert.ok(await panel.locator("#result").evaluate(el => el.scrollTop < 5), "new tokens must not pull a reader away from older messages");
     assert.deepEqual((await panel.locator(".chat-text").allTextContents()).slice(0, originalMessages.length), originalMessages);
     assert.equal(await panel.locator(".chat-message.user").count(), 3);
-    assert.equal(await panel.locator(".chat-message.assistant").count(), 4);
+    assert.equal(await panel.locator(".chat-message.assistant").count(), 3);
     assert.ok(await panel.locator("#followup").isVisible());
     await fs.mkdir(path.join(project, "dist", "qa"), { recursive: true });
     const suffix = process.env.LIULI_E2E_EXECUTABLE ? "packaged" : "source";

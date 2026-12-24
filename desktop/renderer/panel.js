@@ -837,8 +837,6 @@ function updateControls() {
   const defaultVault = activeWikiConfig().defaultWikiRoot;
   $("translate").disabled = blocked || !health.ok;
   $("stop").hidden = !busy;
-  $("explain").disabled = blocked || !hasResult;
-  $("explain").hidden = blocked || !hasResult || followupOpen;
   $("model-label").disabled = blocked;
   $("copy").disabled = !hasResult;
   $("copy-source").disabled = !$("source").value;
@@ -1142,8 +1140,8 @@ async function run(action = "task", text, options = {}) {
     }
 
     hasResult = Boolean(primaryResultText);
-    $("followup-form").hidden = !followupOpen || !hasResult;
-    if (followupOpen && hasResult) $("followup").focus();
+    $("followup-form").hidden = !hasResult;
+    if (hasResult && !sourceEditing) $("followup").focus();
     updateControls();
     scheduleFit();
   }
@@ -1273,6 +1271,20 @@ $("panel-upgrade")?.addEventListener("click", async () => {
   }
 });
 
+$("target").addEventListener("change", () => {
+  if (
+    !busy &&
+    !stopping &&
+    !configuringModel &&
+    !shared.taskRunning &&
+    !shared.loginRunning &&
+    hasResult &&
+    (Boolean($("source").value.trim()) || Boolean(image))
+  ) {
+    void run("task");
+  }
+});
+
 $("model-label").addEventListener("change", async () => {
   const id = $("model-label").value;
   if (id === "__settings__" || !id) {
@@ -1325,7 +1337,6 @@ $("speak-result").addEventListener("click", () => {
 });
 $("retry").addEventListener("click", () => void run("task", undefined, { noCache: true }));
 $("translate").addEventListener("click", () => void run());
-$("explain").addEventListener("click", () => void run("explain"));
 
 $("capture-wiki").addEventListener("click", () => {
   const src = $("source").value.trim();
@@ -1416,8 +1427,8 @@ async function panelAction(action, value) {
   if (action === "paste-image") await pasteImage();
   if (action === "clear") clearSource();
   if (action === "followup" && hasResult) {
-    if (!followupOpen) await run("explain");
-    else $("followup").focus();
+    $("followup-form").hidden = false;
+    $("followup").focus();
   }
 }
 
@@ -1538,12 +1549,13 @@ api.onCommand(async (command) => {
     hasResult = true;
     $("result-section").hidden = false;
     $("result-skeleton").hidden = true;
+    $("followup-form").hidden = false;
     syncSourceDisplay();
     resizeSource();
     renderFormula(true);
     updateControls();
     scheduleFit();
-    $("source").focus();
+    $("followup").focus();
     return;
   }
   if (command.type === "capture-pending") {

@@ -65,11 +65,11 @@ final class ScreenshotOverlayController {
             views.append(view)
         }
 
-        let mask: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .keyDown]
+        let mask: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown, .keyDown]
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
             self?.handle(event)
             if event.type == .keyDown, event.keyCode == 53 { return nil }
-            if event.type == .leftMouseDown || event.type == .leftMouseDragged || event.type == .leftMouseUp {
+            if event.type == .leftMouseDown || event.type == .leftMouseDragged || event.type == .leftMouseUp || event.type == .rightMouseDown {
                 return nil
             }
             return event
@@ -82,6 +82,8 @@ final class ScreenshotOverlayController {
     private func handle(_ event: NSEvent) {
         switch event.type {
         case .keyDown where event.keyCode == 53:
+            finish(nil)
+        case .rightMouseDown:
             finish(nil)
         case .leftMouseDown:
             start = NSEvent.mouseLocation
@@ -179,7 +181,7 @@ final class RegionSelectView: NSView {
         } else {
             NSColor.black.withAlphaComponent(0.28).setFill()
             bounds.fill()
-            let hint = "拖拽选择区域 · Esc 取消"
+            let hint = "拖拽选择区域 · 右键或 Esc 取消"
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: NSFont.systemFont(ofSize: 15, weight: .medium),
                 .foregroundColor: NSColor.white.withAlphaComponent(0.9),
