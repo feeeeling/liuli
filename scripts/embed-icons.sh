@@ -11,6 +11,9 @@ fi
 RES="$APP/Contents/Resources"
 mkdir -p "$RES"
 
+if [[ -f "$ROOT/app/Resources/MenuBarLeaf.pdf" ]]; then
+  cp "$ROOT/app/Resources/MenuBarLeaf.pdf" "$RES/MenuBarLeaf.pdf"
+fi
 if [[ -f "$ROOT/app/Resources/MenuBarLeaf.png" ]]; then
   cp "$ROOT/app/Resources/MenuBarLeaf.png" "$RES/MenuBarLeaf.png"
 fi

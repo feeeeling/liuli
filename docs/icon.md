@@ -1,21 +1,13 @@
-# 应用图标（玻璃叶子）
+# 应用图标与状态栏图标（灵动琉璃斜叶）
 
-定稿前景：一片透明玻璃叶子，给 Icon Composer 当前景层。系统在 macOS 26 上叠液态玻璃底板；旧系统用合成后的 `.icns`。
+琉璃采用统一的 **45° 吹制液态玻璃斜叶 + 弧形流光主脉 + 折射星芒** 视觉符号体系：
 
-## 资源
+## 资源说明
 
 | 文件 | 用途 |
 | --- | --- |
-| `app/Resources/AppIcon-foreground-leaf-1024.png` | Icon Composer 前景（真 alpha，无方板、无投影） |
-| `app/Resources/AppIcon-1024.png` | 旧系统 / `.icns` 回退（浅色圆角底板 + 叶子） |
-| `app/Resources/MenuBarLeaf.png` | 菜单栏 template：18pt 黑白线稿叶子（`scripts/draw-menubar-leaf.py`） |
-| `docs/assets/icon.png` | README 预览 |
-
-## macOS 液态玻璃流程
-
-1. 打开 **Icon Composer**（Xcode / 开发者工具）。
-2. 新建 macOS App Icon；**底板**用系统 Liquid Glass，不要自己烤磨砂方板。
-3. 将 `AppIcon-foreground-leaf-1024.png` 作为前景层导入，居中，留边距。
-4. 导出分层 `.icon` 后可再放进 bundle；当前打包仍用 `scripts/embed-icons.sh` 生成 `AppIcon.icns`。
-
-预渲染整图无法获得系统折射；Tahoe 上应以透明叶子 + Composer 分层为准。
+| `app/Resources/AppIcon-1024.png` | macOS 主应用图标（`1024×1024`，Apple 标准连续曲率超椭圆 + 液态玻璃斜叶） |
+| `app/Resources/AppIcon-foreground-leaf-1024.png` | Icon Composer 前景层（`1024×1024` 真 alpha 透明前景玻璃叶） |
+| `app/Resources/MenuBarLeaf.pdf` / `LiuliApp.swift` | macOS 顶部菜单栏原生 CoreGraphics 矢量 Template 图标（支持任意 Retina 倍率与深浅色自适应） |
+| `docs/assets/icon.png` / `desktop/renderer/icon.png` | README 品牌展示与 Windows `.ico` 主图标源（`256×256` RGBA PNG） |
+| `desktop/renderer/tray-icon.png` | Windows 任务栏托盘高对比度专属斜叶图标（`64×64` RGBA PNG） |

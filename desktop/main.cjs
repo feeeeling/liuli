@@ -1221,9 +1221,9 @@ else {
       registerIPC();
       applyAppearance();
       nativeTheme.on("updated", applyAppearance);
-      tray = new Tray(
-        nativeImage.createFromPath(iconPath).resize({ width: 20, height: 20 }),
-      );
+      const rawTrayImg = nativeImage.createFromPath(path.join(__dirname, "renderer", "tray-icon.png"));
+      const trayImg = (rawTrayImg.isEmpty() ? nativeImage.createFromPath(iconPath) : rawTrayImg).resize({ width: 20, height: 20 });
+      tray = new Tray(trayImg);
       tray.setToolTip("琉璃 Liuli · 翻译与 OCR");
       tray.setContextMenu(
         Menu.buildFromTemplate([

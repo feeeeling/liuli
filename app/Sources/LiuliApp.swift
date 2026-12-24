@@ -138,15 +138,85 @@ private struct MenuBarLeafIcon: View {
     }
 
     private static var image: NSImage {
-        let loaded = NSImage(named: "MenuBarLeaf")
-            ?? Bundle.main.url(forResource: "MenuBarLeaf", withExtension: "png").flatMap(NSImage.init(contentsOf:))
-        guard let image = loaded else {
-            return NSImage(systemSymbolName: "leaf", accessibilityDescription: "琉璃")
-                ?? NSImage(size: NSSize(width: 18, height: 18))
+        let size = NSSize(width: 18, height: 18)
+        let img = NSImage(size: size, flipped: false) { rect in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            let s = min(rect.width, rect.height) / 18.0
+            ctx.saveGState()
+            ctx.scaleBy(x: s, y: s)
+            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+
+            let ink = NSColor.black.cgColor
+
+            // 1. Plump 45° diagonal Liquid Glass leaf silhouette
+            let blade = CGMutablePath()
+            blade.move(to: CGPoint(x: 4.85, y: 5.05))
+            blade.addCurve(
+                to: CGPoint(x: 15.45, y: 15.15),
+                control1: CGPoint(x: 2.05, y: 11.45),
+                control2: CGPoint(x: 11.35, y: 13.05)
+            )
+            blade.addCurve(
+                to: CGPoint(x: 4.85, y: 5.05),
+                control1: CGPoint(x: 15.85, y: 7.15),
+                control2: CGPoint(x: 9.55, y: 2.30)
+            )
+            blade.closeSubpath()
+            ctx.addPath(blade)
+            ctx.setFillColor(ink)
+            ctx.fillPath()
+
+            // 2. Curved petiole stem seamlessly joined to blade base
+            let stem = CGMutablePath()
+            stem.move(to: CGPoint(x: 5.35, y: 5.50))
+            stem.addQuadCurve(to: CGPoint(x: 2.45, y: 2.35), control: CGPoint(x: 3.45, y: 4.15))
+            ctx.addPath(stem)
+            ctx.setStrokeColor(ink)
+            ctx.setLineWidth(1.55)
+            ctx.setLineCap(.round)
+            ctx.strokePath()
+
+            // 3. 4-point prismatic optical sparkle
+            let cx: CGFloat = 3.95
+            let cy: CGFloat = 13.85
+            let rOuter: CGFloat = 1.52
+            let rInner: CGFloat = 0.34
+            let star = CGMutablePath()
+            star.move(to: CGPoint(x: cx, y: cy + rOuter))
+            star.addQuadCurve(to: CGPoint(x: cx + rOuter, y: cy), control: CGPoint(x: cx + rInner, y: cy + rInner))
+            star.addQuadCurve(to: CGPoint(x: cx, y: cy - rOuter), control: CGPoint(x: cx + rInner, y: cy - rInner))
+            star.addQuadCurve(to: CGPoint(x: cx - rOuter, y: cy), control: CGPoint(x: cx - rInner, y: cy - rInner))
+            star.addQuadCurve(to: CGPoint(x: cx, y: cy + rOuter), control: CGPoint(x: cx - rInner, y: cy + rInner))
+            star.closeSubpath()
+            ctx.addPath(star)
+            ctx.setFillColor(ink)
+            ctx.fillPath()
+
+            // 4. Tapered negative-space S-curve midrib vein inside blade
+            let vein = CGMutablePath()
+            vein.move(to: CGPoint(x: 5.55, y: 6.35))
+            vein.addQuadCurve(to: CGPoint(x: 6.25, y: 5.65), control: CGPoint(x: 5.55, y: 5.65))
+            vein.addCurve(
+                to: CGPoint(x: 13.45, y: 13.20),
+                control1: CGPoint(x: 8.65, y: 7.45),
+                control2: CGPoint(x: 11.10, y: 9.75)
+            )
+            vein.addCurve(
+                to: CGPoint(x: 5.55, y: 6.35),
+                control1: CGPoint(x: 10.55, y: 10.35),
+                control2: CGPoint(x: 7.90, y: 8.20)
+            )
+            vein.closeSubpath()
+            ctx.setBlendMode(.clear)
+            ctx.addPath(vein)
+            ctx.fillPath()
+
+            ctx.endTransparencyLayer()
+            ctx.restoreGState()
+            return true
         }
-        image.isTemplate = true
-        image.size = NSSize(width: 18, height: 18)
-        return image
+        img.isTemplate = true
+        return img
     }
 }
 

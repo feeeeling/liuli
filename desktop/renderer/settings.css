@@ -1,10 +1,11 @@
 html, body { height: 100%; background: var(--settings); }
 body { display: flex; flex-direction: column; font-size: 13px; }
 .settings-toolbar { flex-shrink: 0; border-bottom: 1px solid var(--line); background: var(--toolbar); padding: 9px 16px 8px; user-select: none; }
-nav { display: flex; justify-content: center; gap: 16px; }
-nav button { width: 68px; display: flex; flex-direction: column; align-items: center; gap: 5px; border: 0; border-radius: 8px; padding: 7px 6px 5px; background: transparent; color: var(--secondary); font-size: 11px; }
-nav button svg { width: 23px; height: 23px; stroke-width: 1.5; }
-nav button[aria-current="page"] { color: var(--accent); background: var(--hover); }
+nav { display: flex; justify-content: center; gap: 14px; }
+nav button { width: 72px; display: flex; flex-direction: column; align-items: center; gap: 5px; border: 0; border-radius: 9px; padding: 7px 6px 6px; background: transparent; color: var(--secondary); font-size: 11px; font-weight: 500; transition: background-color .14s ease, color .14s ease; }
+nav button:hover { background: var(--subtle); color: var(--text); }
+nav button svg { width: 22px; height: 22px; stroke-width: 1.65; }
+nav button[aria-current="page"] { color: var(--accent); background: #007aff16; font-weight: 600; }
 main { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 24px; }
 main > section { max-width: 520px; margin: 0 auto; }
 .page-heading { display: none; }
