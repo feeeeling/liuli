@@ -120,7 +120,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
         let visible = panel.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
         let height = min(CGFloat(124 + max(1, min(history.records.count, 7)) * 64), 520, visible.height - 24)
         let width = min(CGFloat(480), visible.width - 24)
-        var frame = panel.frame
+        var frame = panel.cardFrame
         let top = min(frame.maxY, visible.maxY - 12)
         frame.size = NSSize(width: width, height: height)
         frame.origin.y = max(visible.minY + 12, top - height)

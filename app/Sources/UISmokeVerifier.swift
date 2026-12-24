@@ -459,18 +459,14 @@ enum UISmokeVerifier {
         pump(0.06)
 
         guard clipPanel.kind == .clipboardHistory,
-              clipPanel.hasShadow,
+              !clipPanel.hasShadow,
+              !clipPanel.styleMask.contains(.resizable),
               clipPanel.locksSizeToProgrammaticFrame,
-              clipPanel.minSize == clipPanel.frame.size,
-              clipPanel.maxSize == clipPanel.frame.size,
-              clipPanel.frame.height == 520,
-              let clipContent = clipPanel.contentView,
-              !GlassChrome.usesLiquidGlass || (
-                  clipContent.layer?.cornerRadius == LiuliTheme.panelRadius
-                      && clipContent.superview?.layer?.cornerRadius == LiuliTheme.panelRadius
-              )
+              clipPanel.cardFrame.width == 480,
+              clipPanel.cardFrame.height == 520,
+              let clipContent = clipPanel.contentView
         else {
-            fputs("FAIL: ClipboardPanel unified FloatingGlassPanel invariants failed (frame=\(clipPanel.frame))\n", stderr)
+            fputs("FAIL: ClipboardPanel unified FloatingGlassPanel invariants failed (hasShadow=\(clipPanel.hasShadow), minSize=\(clipPanel.minSize), maxSize=\(clipPanel.maxSize), cardFrame=\(clipPanel.cardFrame), frame=\(clipPanel.frame))\n", stderr)
             clipPanel.orderOut(nil)
             exit(1)
         }
@@ -662,32 +658,36 @@ enum UISmokeVerifier {
         }
         guard let cgImage = capturedImage else { return }
         let rep = NSBitmapImageRep(cgImage: cgImage)
-        // Panel inside bgFrame (2x capture coordinates): x = 80..920 (width 840), y = 120..580 (height 460).
-        // Detect any 90-degree rectangular boundary discontinuity across the 4 bounding-box corners using
-        // second differences: compare luminance slope crossing the 90-degree corner (+1 vs -2) against the
-        // ambient Gaussian drop-shadow slope immediately outside (-2 vs -5).
-        // - Smooth rounded drop shadow (macOS 15 Sequoia & macOS 26/27 Tahoe): |gCross - gOut| <= 2.5
-        // - Unclipped 90-degree rectangular glass/shadow box: gOut == 0 while gCross jumps by 11..35.
-        let cornerProbes: [(String, (Int, Int), (Int, Int), (Int, Int))] = [
-            ("top-left-90deg", (81, 121), (78, 118), (75, 115)),
-            ("top-right-90deg", (919, 121), (922, 118), (925, 115)),
-            ("bottom-left-90deg", (81, 579), (78, 582), (75, 585)),
-            ("bottom-right-90deg", (919, 579), (922, 582), (925, 585)),
+        guard let bgColor = rep.colorAt(x: 10, y: 10)?.usingColorSpace(.sRGB) else { return }
+        let bgR = Double(bgColor.redComponent * 255)
+        // testPanel cardFrame is at (40, 50, 420, 230) inside 520x340 bgFrame;
+        // actual window frame is expanded by shadowOutset (22pt) -> (18, 28, 464, 274).
+        // In 2x capture coordinates: x = 36..964, y = (340 - 302)*2 = 76 .. (340 - 28)*2 = 624.
+        // Because hasShadow == false and the bubble sits 22pt inside the window, all 4 window
+        // bounding-box corners MUST be 100% pure background (|ΔR| <= 1.5), and the top edge of
+        // the visible bubble (x = 500, y = 120) MUST NOT have a harsh dark black border line!
+        let windowCornerProbes = [
+            ("window-top-left", 38, 78),
+            ("window-top-right", 962, 78),
+            ("window-bottom-left", 38, 622),
+            ("window-bottom-right", 962, 622),
         ]
-        for (name, insidePt, boundaryOutPt, farOutPt) in cornerProbes {
-            guard let cIn = rep.colorAt(x: insidePt.0, y: insidePt.1)?.usingColorSpace(.sRGB),
-                  let cMid = rep.colorAt(x: boundaryOutPt.0, y: boundaryOutPt.1)?.usingColorSpace(.sRGB),
-                  let cOut = rep.colorAt(x: farOutPt.0, y: farOutPt.1)?.usingColorSpace(.sRGB)
-            else { continue }
-            let rIn = Double(cIn.redComponent * 255)
-            let rMid = Double(cMid.redComponent * 255)
-            let rOut = Double(cOut.redComponent * 255)
-            let gCross = rIn - rMid
-            let gOut = rMid - rOut
-            let discontinuity = abs(gCross - gOut)
-            if discontinuity > 5.5 {
-                fputs("FAIL: WindowServer rendered 90-degree rectangular corner discontinuity at \(name): |gCross(\(gCross)) - gOut(\(gOut))| = \(discontinuity)\n", stderr)
+        for (name, px, py) in windowCornerProbes {
+            guard let c = rep.colorAt(x: px, y: py)?.usingColorSpace(.sRGB) else { continue }
+            let delta = abs(Double(c.redComponent * 255) - bgR)
+            if delta > 2.0 {
+                fputs("FAIL: WindowServer rendered rectangular corner artifact at \(name) (\(px),\(py)): ΔR=\(delta)\n", stderr)
                 exit(1)
+            }
+        }
+        // Scan across the top border of the visible bubble (x=500, y=114..128) to guarantee NO dark black line
+        for py in 114 ... 128 {
+            if let c = rep.colorAt(x: 500, y: py)?.usingColorSpace(.sRGB) {
+                let lum = Double(c.redComponent * 255)
+                if lum < bgR - 22.0 {
+                    fputs("FAIL: Harsh dark top border line detected at (500,\(py)): lum=\(lum) vs bg=\(bgR)\n", stderr)
+                    exit(1)
+                }
             }
         }
     }

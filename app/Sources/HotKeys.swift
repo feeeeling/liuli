@@ -144,10 +144,16 @@ final class HotKeyManager {
         }
         localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
             guard let self, self.state.isPanelVisible else { return event }
-            if let win = event.window,
-               (win as? FloatingGlassPanel)?.kind != .translationOverlay
-            {
-                self.state.hideIfAllowed(restoreFocus: false)
+            if let win = event.window {
+                if let glass = win as? FloatingGlassPanel {
+                    if glass.kind != .translationOverlay {
+                        self.state.hideIfAllowed(restoreFocus: false)
+                    } else if !glass.visibleCardBoundsInWindow.insetBy(dx: -5, dy: -5).contains(event.locationInWindow) {
+                        self.state.hideIfAllowed(restoreFocus: false)
+                    }
+                } else {
+                    self.state.hideIfAllowed(restoreFocus: false)
+                }
             }
             return event
         }

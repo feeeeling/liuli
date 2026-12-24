@@ -51,9 +51,9 @@ enum LiuliTheme {
         return panelWidth
     }
     static let sectionSpacing: CGFloat = 12
-    static let chipRadius: CGFloat = 8
-    static let cardRadius: CGFloat = 10
-    static let panelRadius: CGFloat = 16
+    static let chipRadius: CGFloat = 9
+    static let cardRadius: CGFloat = 12
+    static let panelRadius: CGFloat = 22
     static let hoverDuration: Double = 0.12
     static let appearSpring = Animation.spring(duration: 0.28, bounce: 0.12)
     static let snappy = Animation.snappy(duration: 0.24)

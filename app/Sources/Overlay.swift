@@ -149,7 +149,7 @@ final class OverlayPanelController {
         taskPeakHeight = 0
         guard let panel, panel.isVisible else { return }
         let canRestore = restoreFocus && NSApp.isActive && panel.isKeyWindow
-        panel.minSize = NSSize(width: LiuliTheme.minPanelWidth, height: 140)
+        panel.minCardSize = NSSize(width: LiuliTheme.minPanelWidth, height: 140)
         if canRestore {
             panel.alphaValue = 0
             panel.orderOut(nil)
@@ -184,8 +184,8 @@ final class OverlayPanelController {
             movableByBackground: true,
             sharingType: .none
         )
-        panel.minSize = NSSize(width: 320, height: state.followUpOpen ? 300 : 140)
-        panel.maxSize = NSSize(width: 900, height: 900)
+        panel.minCardSize = NSSize(width: 320, height: state.followUpOpen ? 300 : 140)
+        panel.maxCardSize = NSSize(width: 900, height: 900)
 
         state.onPanelResizeReset = { [weak self] in self?.resetToAutoSize() }
 
@@ -196,23 +196,11 @@ final class OverlayPanelController {
         self.panel = panel
         self.hosting = hosting
         updateHostingSizing()
-        NotificationCenter.default.addObserver(
-            forName: NSWindow.willStartLiveResizeNotification,
-            object: panel,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                self?.liveResizeStarted()
-            }
+        panel.onLiveResizeWillStart = { [weak self] in
+            self?.liveResizeStarted()
         }
-        NotificationCenter.default.addObserver(
-            forName: NSWindow.didEndLiveResizeNotification,
-            object: panel,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                self?.liveResizeEnded()
-            }
+        panel.onLiveResizeDidEnd = { [weak self] in
+            self?.liveResizeEnded()
         }
         return panel
     }
@@ -250,8 +238,7 @@ final class OverlayPanelController {
         applyingSize = false
         state.panelLiveResizing = false
         if let panel {
-            state.persistPanelSize(panel.frame.size)
-            if panel.hasShadow { panel.invalidateShadow() }
+            state.persistPanelSize(panel.cardFrame.size)
         }
         updateHostingSizing()
     }
@@ -289,12 +276,12 @@ final class OverlayPanelController {
             ?? NSScreen.main?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
         let cap = LiuliTheme.followUpMaxHeight(for: screen.height)
-        panel.minSize = NSSize(width: LiuliTheme.minPanelWidth, height: min(300, cap))
+        panel.minCardSize = NSSize(width: LiuliTheme.minPanelWidth, height: min(300, cap))
         let targetHeight: CGFloat
         if let manual = state.panelManualSize {
             targetHeight = min(max(manual.height, 360), cap)
         } else {
-            let base = max(panel.frame.height, lastAutoHeight)
+            let base = max(panel.cardFrame.height, lastAutoHeight)
             targetHeight = min(max(base + 210, 460), cap)
         }
         // Expand once synchronously when follow-up opens and keep the window frame locked
@@ -320,19 +307,19 @@ final class OverlayPanelController {
         let minH: CGFloat = state.followUpOpen ? min(300, cap) : 120
         var height = min(max(ceil(rawHeight), minH), cap)
         if growOnly {
-            height = max(height, min(panel.frame.height, cap))
+            height = max(height, min(panel.cardFrame.height, cap))
             height = min(height, cap)
         }
-        panel.minSize = NSSize(width: LiuliTheme.minPanelWidth, height: state.followUpOpen ? min(300, cap) : 140)
-        var frame = panel.frame
+        panel.minCardSize = NSSize(width: LiuliTheme.minPanelWidth, height: state.followUpOpen ? min(300, cap) : 140)
+        var frame = panel.cardFrame
         let top = frame.height > 40 ? frame.maxY : NSEvent.mouseLocation.y + 12
         frame.size = NSSize(width: width, height: height)
         frame.origin.x = min(max(frame.origin.x, screen.minX + 12), screen.maxX - width - 12)
         frame.origin.y = top - height
         if frame.minY < screen.minY + 12 { frame.origin.y = screen.minY + 12 }
         if frame.maxY > screen.maxY - 12 { frame.origin.y = screen.maxY - 12 - height }
-        if abs(frame.height - panel.frame.height) > 0.5 || abs(frame.width - panel.frame.width) > 0.5
-            || abs(frame.origin.x - panel.frame.origin.x) > 0.5
+        if abs(frame.height - panel.cardFrame.height) > 0.5 || abs(frame.width - panel.cardFrame.width) > 0.5
+            || abs(frame.origin.x - panel.cardFrame.origin.x) > 0.5
         {
             applyingSize = true
             panel.applyProgrammaticFrame(frame, display: true)
@@ -344,7 +331,7 @@ final class OverlayPanelController {
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.visibleFrame, false) } ?? NSScreen.main
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
-        var frame = panel.frame
+        var frame = panel.cardFrame
         let autoWidth = targetAutoWidth(for: visible)
         if let manual = state.panelManualSize {
             frame.size = NSSize(

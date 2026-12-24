@@ -28,7 +28,7 @@ final class AppUpdater {
     private var lastCheckedAt: Date?
 
     init() {
-        let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.5.11"
+        let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.5.12"
         self.currentVersionString = version
         self.repo = ProcessInfo.processInfo.environment["LIULI_REPO"] ?? "feeeeling/liuli"
         self.statusMessage = "当前版本 v\(version)"
@@ -262,7 +262,7 @@ final class AppUpdater {
             }
             let release = try ReleaseDescriptor.parse(gitHubReleaseData: data)
             lastCheckedAt = Date()
-            let current = SemanticVersion(currentVersionString) ?? SemanticVersion("0.5.11")!
+            let current = SemanticVersion(currentVersionString) ?? SemanticVersion("0.5.12")!
             if release.version > current {
                 lastDetectedRelease = release
                 phase = .available(release)
