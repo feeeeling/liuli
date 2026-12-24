@@ -85,10 +85,12 @@ final class FloatingGlassPanel: NSPanel {
     }
 
     /// Clip both `contentView` and AppKit's private `NSNextStepFrame` (`contentView?.superview`)
-    /// to continuous rounded corners (matching open-source `Maccy/FloatingPanel` & `thaw-app/Thaw`),
-    /// preventing `NSGlassEffectView`'s internal `CABackdropLayer`/`SDFLayer` from painting a
-    /// 90-degree rectangular shadow box into the 4 corners of the window backing store.
+    /// to continuous rounded corners when Liquid Glass (`NSGlassEffectView`) is active, preventing
+    /// its internal `CABackdropLayer`/`SDFLayer` from painting a 90-degree rectangular shadow box
+    /// into the 4 corners of the window backing store. On macOS 15 Frosted `NSVisualEffectView`,
+    /// `FrostedPlateView.maskImage` already defines the rounded window and shadow mask natively.
     func enforceRoundedWindowFrame() {
+        guard GlassChrome.usesLiquidGlass else { return }
         for view in [contentView, contentView?.superview].compactMap({ $0 }) {
             if !view.wantsLayer {
                 view.wantsLayer = true

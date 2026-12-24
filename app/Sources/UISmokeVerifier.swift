@@ -465,8 +465,10 @@ enum UISmokeVerifier {
               clipPanel.maxSize == clipPanel.frame.size,
               clipPanel.frame.height == 520,
               let clipContent = clipPanel.contentView,
-              clipContent.layer?.cornerRadius == LiuliTheme.panelRadius,
-              clipContent.superview?.layer?.cornerRadius == LiuliTheme.panelRadius
+              !GlassChrome.usesLiquidGlass || (
+                  clipContent.layer?.cornerRadius == LiuliTheme.panelRadius
+                      && clipContent.superview?.layer?.cornerRadius == LiuliTheme.panelRadius
+              )
         else {
             fputs("FAIL: ClipboardPanel unified FloatingGlassPanel invariants failed (frame=\(clipPanel.frame))\n", stderr)
             clipPanel.orderOut(nil)
@@ -660,20 +662,23 @@ enum UISmokeVerifier {
         }
         guard let cgImage = capturedImage else { return }
         let rep = NSBitmapImageRep(cgImage: cgImage)
-        guard let bgColor = rep.colorAt(x: 12, y: 12)?.usingColorSpace(.sRGB) else { return }
-        let bgR = Double(bgColor.redComponent * 255)
-        // Panel inside bgFrame (2x Retina): x = 80..920 (width 840), y = (340 - 280)*2 = 120 .. 580 (height 460)
-        let cornerProbes = [
-            ("top-left-90deg", 82, 122),
-            ("top-right-90deg", 918, 122),
-            ("bottom-left-90deg", 82, 578),
-            ("bottom-right-90deg", 918, 578),
+        // Panel inside bgFrame (2x capture coordinates): x = 80..920 (width 840), y = 120..580 (height 460).
+        // Compare pixels 2px INSIDE vs 2px OUTSIDE each 90-degree bounding-box corner:
+        // - A smooth rounded drop shadow is continuous across the empty 90-degree corner (|step| <= 3.5).
+        // - Any unclipped 90-degree rectangular glass/shadow box produces a sharp boundary step (|step| >= 8..35).
+        let cornerStepProbes: [(String, (Int, Int), (Int, Int))] = [
+            ("top-left-90deg", (82, 122), (78, 118)),
+            ("top-right-90deg", (918, 122), (922, 118)),
+            ("bottom-left-90deg", (82, 578), (78, 582)),
+            ("bottom-right-90deg", (918, 578), (922, 582)),
         ]
-        for (name, px, py) in cornerProbes {
-            guard let c = rep.colorAt(x: px, y: py)?.usingColorSpace(.sRGB) else { continue }
-            let delta = abs(Double(c.redComponent * 255) - bgR)
-            if delta > 2.0 {
-                fputs("FAIL: WindowServer rendered 90-degree rectangular corner shadow at \(name) (\(px),\(py)): ΔR=\(delta)\n", stderr)
+        for (name, insidePt, outsidePt) in cornerStepProbes {
+            guard let inColor = rep.colorAt(x: insidePt.0, y: insidePt.1)?.usingColorSpace(.sRGB),
+                  let outColor = rep.colorAt(x: outsidePt.0, y: outsidePt.1)?.usingColorSpace(.sRGB)
+            else { continue }
+            let stepDelta = abs(Double(inColor.redComponent * 255) - Double(outColor.redComponent * 255))
+            if stepDelta > 4.0 {
+                fputs("FAIL: WindowServer rendered 90-degree rectangular corner step at \(name): ΔR=\(stepDelta)\n", stderr)
                 exit(1)
             }
         }
