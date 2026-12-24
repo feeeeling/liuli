@@ -37,16 +37,12 @@ jobs:
             Liuli-windows-x64.zip
             liuli-delta-windows-x64-electron-*.zip
           if-no-files-found: error
-      - uses: actions/download-artifact@v4
-        with:
-          name: Liuli-windows-x64
-          path: dist/download
-      - name: Verify downloaded Windows executable and daemon
+      - name: Verify packaged Windows archive executable and daemon
         shell: powershell
         run: |
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           [IO.Compression.ZipFile]::ExtractToDirectory(
-            (Resolve-Path ./dist/download/Liuli-windows-x64.zip).Path,
+            (Resolve-Path ./Liuli-windows-x64.zip).Path,
             (Join-Path $PWD 'dist/check'))
           $env:LIULI_E2E_EXECUTABLE = (Resolve-Path ./dist/check/Liuli-win32-x64/Liuli.exe).Path
           Set-Location desktop
@@ -79,13 +75,9 @@ jobs:
             Liuli-macos-arm64.zip
             liuli-delta-macos-arm64-node-*.zip
           if-no-files-found: error
-      - uses: actions/download-artifact@v4
-        with:
-          name: Liuli-macos-arm64
-          path: dist/download
-      - name: Verify downloaded macOS app, formula rendering and daemon
+      - name: Verify packaged macOS archive, formula rendering and daemon
         run: |
-          ditto -x -k dist/download/Liuli-macos-arm64.zip dist/check
+          ditto -x -k Liuli-macos-arm64.zip dist/check
           mv app/.build "$RUNNER_TEMP/liuli-build"
           scripts/check-macos-package.sh "$PWD/dist/check/Liuli.app"
   publish:
