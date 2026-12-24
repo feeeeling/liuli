@@ -663,22 +663,30 @@ enum UISmokeVerifier {
         guard let cgImage = capturedImage else { return }
         let rep = NSBitmapImageRep(cgImage: cgImage)
         // Panel inside bgFrame (2x capture coordinates): x = 80..920 (width 840), y = 120..580 (height 460).
-        // Compare pixels 2px INSIDE vs 2px OUTSIDE each 90-degree bounding-box corner:
-        // - A smooth rounded drop shadow is continuous across the empty 90-degree corner (|step| <= 3.5).
-        // - Any unclipped 90-degree rectangular glass/shadow box produces a sharp boundary step (|step| >= 8..35).
-        let cornerStepProbes: [(String, (Int, Int), (Int, Int))] = [
-            ("top-left-90deg", (82, 122), (78, 118)),
-            ("top-right-90deg", (918, 122), (922, 118)),
-            ("bottom-left-90deg", (82, 578), (78, 582)),
-            ("bottom-right-90deg", (918, 578), (922, 582)),
+        // Detect any 90-degree rectangular boundary discontinuity across the 4 bounding-box corners using
+        // second differences: compare luminance slope crossing the 90-degree corner (+1 vs -2) against the
+        // ambient Gaussian drop-shadow slope immediately outside (-2 vs -5).
+        // - Smooth rounded drop shadow (macOS 15 Sequoia & macOS 26/27 Tahoe): |gCross - gOut| <= 2.5
+        // - Unclipped 90-degree rectangular glass/shadow box: gOut == 0 while gCross jumps by 11..35.
+        let cornerProbes: [(String, (Int, Int), (Int, Int), (Int, Int))] = [
+            ("top-left-90deg", (81, 121), (78, 118), (75, 115)),
+            ("top-right-90deg", (919, 121), (922, 118), (925, 115)),
+            ("bottom-left-90deg", (81, 579), (78, 582), (75, 585)),
+            ("bottom-right-90deg", (919, 579), (922, 582), (925, 585)),
         ]
-        for (name, insidePt, outsidePt) in cornerStepProbes {
-            guard let inColor = rep.colorAt(x: insidePt.0, y: insidePt.1)?.usingColorSpace(.sRGB),
-                  let outColor = rep.colorAt(x: outsidePt.0, y: outsidePt.1)?.usingColorSpace(.sRGB)
+        for (name, insidePt, boundaryOutPt, farOutPt) in cornerProbes {
+            guard let cIn = rep.colorAt(x: insidePt.0, y: insidePt.1)?.usingColorSpace(.sRGB),
+                  let cMid = rep.colorAt(x: boundaryOutPt.0, y: boundaryOutPt.1)?.usingColorSpace(.sRGB),
+                  let cOut = rep.colorAt(x: farOutPt.0, y: farOutPt.1)?.usingColorSpace(.sRGB)
             else { continue }
-            let stepDelta = abs(Double(inColor.redComponent * 255) - Double(outColor.redComponent * 255))
-            if stepDelta > 4.0 {
-                fputs("FAIL: WindowServer rendered 90-degree rectangular corner step at \(name): ΔR=\(stepDelta)\n", stderr)
+            let rIn = Double(cIn.redComponent * 255)
+            let rMid = Double(cMid.redComponent * 255)
+            let rOut = Double(cOut.redComponent * 255)
+            let gCross = rIn - rMid
+            let gOut = rMid - rOut
+            let discontinuity = abs(gCross - gOut)
+            if discontinuity > 5.5 {
+                fputs("FAIL: WindowServer rendered 90-degree rectangular corner discontinuity at \(name): |gCross(\(gCross)) - gOut(\(gOut))| = \(discontinuity)\n", stderr)
                 exit(1)
             }
         }
