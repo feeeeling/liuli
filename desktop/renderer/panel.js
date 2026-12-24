@@ -1328,12 +1328,15 @@ $("source").addEventListener("input", () => {
 
 $("copy-source").addEventListener("click", () => {
   api.copy($("source").value).then(() => flashCheck($("copy-source"))).catch(fail);
+  if (!sourceEditing && !$("followup-form").hidden) $("followup").focus();
 });
 $("speak-source").addEventListener("click", () => {
   toggleSpeak($("source").value, "source");
+  if (!sourceEditing && !$("followup-form").hidden) $("followup").focus();
 });
 $("speak-result").addEventListener("click", () => {
   toggleSpeak(primaryResultText || $("primary-result").textContent, "result");
+  if (!sourceEditing && !$("followup-form").hidden) $("followup").focus();
 });
 $("retry").addEventListener("click", () => void run("task", undefined, { noCache: true }));
 $("translate").addEventListener("click", () => void run());
@@ -1371,6 +1374,7 @@ $("copy").addEventListener("click", async () => {
     await api.copy(primaryResultText || $("primary-result").textContent);
     $("copy").title = "已复制";
     flashCheck($("copy"));
+    if (!sourceEditing && !$("followup-form").hidden) $("followup").focus();
     setTimeout(() => {
       $("copy").title = "拷贝译文";
     }, 1600);

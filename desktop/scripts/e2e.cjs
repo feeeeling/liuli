@@ -369,8 +369,11 @@ test(
     await panel.waitForFunction(
       () =>
         document.getElementById("result").textContent === "你好，世界。" &&
-        document.getElementById("stop").hidden,
+        document.getElementById("stop").hidden &&
+        !document.getElementById("followup-form").hidden &&
+        document.activeElement === document.getElementById("followup"),
     );
+    assert.equal(await panel.locator("#explain").count(), 0, "arrow expand button is removed in favor of direct follow-up");
     await application.evaluate(({ BrowserWindow }) => {
       const contents = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().endsWith("panel.html")).webContents;
       contents.send = contents.testSend;
@@ -385,7 +388,6 @@ test(
       await application.evaluate(({ clipboard }) => clipboard.readText()),
       "你好，世界。",
     );
-    assert.equal(await panel.locator("#explain").count(), 0, "arrow expand button is removed in favor of direct follow-up");
     await panel.waitForFunction(
       () =>
         !document.getElementById("followup-form").hidden &&
