@@ -103,6 +103,136 @@ struct WikiRefsBar: View {
     }
 }
 
+// MARK: - Notification-Bubble Floating Dictionary Card Controller
+
+/// Positions the dictionary hover card in screen coordinates directly adjacent (`6pt` gap)
+/// to the hovered word fragment. Replaces `NSPopover`, which on macOS 26/27 refuses to overlap
+/// SwiftUI `.glassEffect` containers and banishes the popover outside the entire parent panel.
+@MainActor
+final class VocabFloatingCardController {
+    static let shared = VocabFloatingCardController()
+
+    private var panel: FloatingGlassPanel?
+    private(set) var currentVocabID: String?
+    private var isPointerInsideCard = false
+    private var onHoverExitCallback: (() -> Void)?
+
+    var isShown: Bool {
+        panel?.isVisible == true && currentVocabID != nil
+    }
+
+    var cardScreenFrame: NSRect? {
+        guard isShown, let panel else { return nil }
+        return panel.cardFrame
+    }
+
+    func isMouseNearOrInsideCard(_ screenPoint: NSPoint = NSEvent.mouseLocation) -> Bool {
+        guard isShown, let panel else { return false }
+        return isPointerInsideCard || panel.cardFrame.insetBy(dx: -8, dy: -8).contains(screenPoint)
+    }
+
+    static func computeCardFrame(
+        forWordScreenRect wordRect: NSRect,
+        cardSize: NSSize,
+        visibleScreenFrame visible: NSRect,
+        gap: CGFloat = 6
+    ) -> NSRect {
+        let width = min(cardSize.width, max(200, visible.width - 20))
+        let height = min(cardSize.height, max(80, visible.height - 20))
+
+        // Align slightly left of the hovered word so the term header lines up naturally beneath the word
+        var x = round(wordRect.minX - 10)
+        x = min(max(x, visible.minX + 10), visible.maxX - width - 10)
+
+        let belowY = round(wordRect.minY - height - gap)
+        let aboveY = round(wordRect.maxY + gap)
+        let y: CGFloat
+        if belowY >= visible.minY + 10 {
+            y = belowY
+        } else if aboveY + height <= visible.maxY - 10 {
+            y = aboveY
+        } else {
+            let spaceBelow = wordRect.minY - visible.minY
+            let spaceAbove = visible.maxY - wordRect.maxY
+            y = spaceBelow >= spaceAbove
+                ? max(visible.minY + 10, belowY)
+                : min(visible.maxY - height - 10, aboveY)
+        }
+        return NSRect(x: x, y: y, width: width, height: height)
+    }
+
+    func show(
+        item: VocabItem,
+        state: AppState,
+        wordScreenRect: NSRect,
+        onPointerEnter: @escaping () -> Void,
+        onPointerExit: @escaping () -> Void
+    ) {
+        onHoverExitCallback = onPointerExit
+
+        let cardView = VocabPopoverCard(item: item, state: state)
+            .onHover { [weak self] inside in
+                guard let self else { return }
+                self.isPointerInsideCard = inside
+                if inside {
+                    onPointerEnter()
+                } else {
+                    self.onHoverExitCallback?()
+                }
+            }
+
+        let probe = NSHostingView(rootView: cardView)
+        let fitted = probe.fittingSize
+        let cardSize = NSSize(
+            width: max(280, ceil(fitted.width)),
+            height: max(68, ceil(fitted.height))
+        )
+
+        let anchorCenter = NSPoint(x: wordScreenRect.midX, y: wordScreenRect.midY)
+        let screen = NSScreen.screens.first { NSMouseInRect(anchorCenter, $0.frame, false) }
+            ?? NSScreen.screens.first { $0.frame.intersects(wordScreenRect) }
+            ?? NSScreen.main
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let targetCardFrame = Self.computeCardFrame(
+            forWordScreenRect: wordScreenRect,
+            cardSize: cardSize,
+            visibleScreenFrame: visible
+        )
+
+        let vocabPanel: FloatingGlassPanel
+        if let existing = panel {
+            vocabPanel = existing
+        } else {
+            vocabPanel = GlassChrome.makePanel(
+                kind: .vocabCard,
+                contentRect: targetCardFrame,
+                level: NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 2),
+                allowKey: false,
+                locksSize: true,
+                movableByBackground: false,
+                sharingType: .none
+            )
+            panel = vocabPanel
+        }
+
+        if currentVocabID != item.id {
+            isPointerInsideCard = false
+            GlassChrome.installContent(cardView, into: vocabPanel, cornerRadius: 16)
+        }
+        currentVocabID = item.id
+        vocabPanel.applyProgrammaticFrame(targetCardFrame, display: true)
+        vocabPanel.alphaValue = 1
+        vocabPanel.orderFrontRegardless()
+    }
+
+    func dismiss() {
+        isPointerInsideCard = false
+        currentVocabID = nil
+        onHoverExitCallback = nil
+        panel?.orderOut(nil)
+    }
+}
+
 // MARK: - Hover Dictionary Popover Card
 
 struct VocabPopoverCard: View {
@@ -312,14 +442,16 @@ private struct HighlightedNSTextRepresentable: NSViewRepresentable {
         context.coordinator.applyContent(to: tv)
     }
 
+    static func dismantleNSView(_ tv: HoverableTextView, coordinator: Coordinator) {
+        coordinator.dismissImmediately()
+    }
+
     @MainActor
     final class Coordinator: NSObject {
         var parent: HighlightedNSTextRepresentable
         weak var textView: HoverableTextView?
         private var matchedRanges: [(NSRange, VocabItem)] = []
         private var lastSignature = ""
-        private var popover: NSPopover?
-        private var currentPopoverID: String?
         private var closeTimer: Task<Void, Never>?
 
         init(parent: HighlightedNSTextRepresentable) {
@@ -444,16 +576,19 @@ private struct HighlightedNSTextRepresentable: NSViewRepresentable {
 
         func handleHover(at point: NSPoint, in tv: HoverableTextView) {
             guard !matchedRanges.isEmpty,
+                  let win = tv.window,
                   let container = tv.textContainer,
                   let layout = tv.layoutManager
             else {
                 scheduleDismiss()
                 return
             }
+            let origin = tv.textContainerOrigin
+            let containerPoint = NSPoint(x: point.x - origin.x, y: point.y - origin.y)
             var fraction: CGFloat = 0
-            let glyphIdx = layout.glyphIndex(for: point, in: container, fractionOfDistanceThroughGlyph: &fraction)
+            let glyphIdx = layout.glyphIndex(for: containerPoint, in: container, fractionOfDistanceThroughGlyph: &fraction)
             let glyphRect = layout.boundingRect(forGlyphRange: NSRange(location: glyphIdx, length: 1), in: container)
-            guard glyphRect.insetBy(dx: -4, dy: -4).contains(point) else {
+            guard glyphRect.insetBy(dx: -4, dy: -4).contains(containerPoint) else {
                 scheduleDismiss()
                 return
             }
@@ -463,31 +598,61 @@ private struct HighlightedNSTextRepresentable: NSViewRepresentable {
                 return
             }
 
+            let glyphRange = layout.glyphRange(forCharacterRange: hit.0, actualCharacterRange: nil)
+            var chosenContainerRect: NSRect?
+            var firstFragmentRect: NSRect?
+            layout.enumerateEnclosingRects(
+                forGlyphRange: glyphRange,
+                withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0),
+                in: container
+            ) { fragRect, stop in
+                if firstFragmentRect == nil {
+                    firstFragmentRect = fragRect
+                }
+                if fragRect.insetBy(dx: -6, dy: -6).contains(containerPoint) {
+                    chosenContainerRect = fragRect
+                    stop.pointee = true
+                }
+            }
+            let rawContainerRect = chosenContainerRect
+                ?? firstFragmentRect
+                ?? layout.boundingRect(forGlyphRange: glyphRange, in: container)
+            let anchorInTV = rawContainerRect.offsetBy(dx: origin.x, dy: origin.y)
+            guard anchorInTV.intersects(tv.visibleRect) else {
+                scheduleDismiss()
+                return
+            }
+
+            let rectInWindow = tv.convert(anchorInTV, to: nil)
+            let wordScreenRect = win.convertToScreen(rectInWindow)
+
             closeTimer?.cancel()
             closeTimer = nil
             if parent.activeVocabID != hit.1.id {
                 parent.activeVocabID = hit.1.id
             }
-            let glyphRange = layout.glyphRange(forCharacterRange: hit.0, actualCharacterRange: nil)
-            let anchorRect = layout.boundingRect(forGlyphRange: glyphRange, in: container)
-            showPopover(for: hit.1, rect: anchorRect, in: tv)
+            showVocabCard(for: hit.1, wordScreenRect: wordScreenRect)
+        }
+
+        func dismissImmediately() {
+            closeTimer?.cancel()
+            closeTimer = nil
+            if let active = VocabFloatingCardController.shared.currentVocabID,
+               matchedRanges.contains(where: { $0.1.id == active })
+            {
+                VocabFloatingCardController.shared.dismiss()
+            }
         }
 
         func scheduleDismiss() {
             closeTimer?.cancel()
             closeTimer = Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(260))
+                try? await Task.sleep(for: .milliseconds(220))
                 guard !Task.isCancelled else { return }
-                if let pop = self.popover, pop.isShown,
-                   let popWin = pop.contentViewController?.view.window
-                {
-                    let mouse = NSEvent.mouseLocation
-                    if popWin.frame.insetBy(dx: -6, dy: -6).contains(mouse) {
-                        return
-                    }
+                if VocabFloatingCardController.shared.isMouseNearOrInsideCard() {
+                    return
                 }
-                self.popover?.performClose(nil)
-                self.currentPopoverID = nil
+                VocabFloatingCardController.shared.dismiss()
                 if self.parent.activeVocabID != nil {
                     self.parent.activeVocabID = nil
                 }
@@ -498,36 +663,30 @@ private struct HighlightedNSTextRepresentable: NSViewRepresentable {
             guard let onSingleClick = parent.onSingleClick else { return }
             closeTimer?.cancel()
             closeTimer = nil
-            popover?.performClose(nil)
-            currentPopoverID = nil
+            VocabFloatingCardController.shared.dismiss()
             if parent.activeVocabID != nil {
                 parent.activeVocabID = nil
             }
             onSingleClick()
         }
 
-        private func showPopover(for item: VocabItem, rect: NSRect, in tv: NSView) {
-            if currentPopoverID == item.id, popover?.isShown == true {
+        private func showVocabCard(for item: VocabItem, wordScreenRect: NSRect) {
+            if VocabFloatingCardController.shared.currentVocabID == item.id,
+               VocabFloatingCardController.shared.isShown
+            {
                 return
             }
-            popover?.performClose(nil)
-            let pop = NSPopover()
-            pop.behavior = .semitransient
-            pop.animates = true
-            let controller = NSHostingController(
-                rootView: VocabPopoverCard(item: item, state: parent.state)
-                    .onHover { [weak self] inside in
-                        if inside {
-                            self?.closeTimer?.cancel()
-                        } else {
-                            self?.scheduleDismiss()
-                        }
-                    }
+            VocabFloatingCardController.shared.show(
+                item: item,
+                state: parent.state,
+                wordScreenRect: wordScreenRect,
+                onPointerEnter: { [weak self] in
+                    self?.closeTimer?.cancel()
+                },
+                onPointerExit: { [weak self] in
+                    self?.scheduleDismiss()
+                }
             )
-            pop.contentViewController = controller
-            pop.show(relativeTo: rect, of: tv, preferredEdge: .maxY)
-            popover = pop
-            currentPopoverID = item.id
         }
     }
 }
@@ -535,6 +694,35 @@ private struct HighlightedNSTextRepresentable: NSViewRepresentable {
 private final class HoverableTextView: NSTextView {
     weak var coordinator: HighlightedNSTextRepresentable.Coordinator?
     private var tracking: NSTrackingArea?
+    private nonisolated(unsafe) var scrollObserver: NSObjectProtocol?
+
+    deinit {
+        if let scrollObserver {
+            NotificationCenter.default.removeObserver(scrollObserver)
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let scrollObserver {
+            NotificationCenter.default.removeObserver(scrollObserver)
+            self.scrollObserver = nil
+        }
+        if window == nil {
+            coordinator?.dismissImmediately()
+        } else if let clipView = enclosingScrollView?.contentView {
+            clipView.postsBoundsChangedNotifications = true
+            scrollObserver = NotificationCenter.default.addObserver(
+                forName: NSView.boundsDidChangeNotification,
+                object: clipView,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    self?.coordinator?.dismissImmediately()
+                }
+            }
+        }
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()

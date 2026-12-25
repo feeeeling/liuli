@@ -13,6 +13,7 @@ final class FloatingGlassPanel: NSPanel {
     enum Kind {
         case translationOverlay
         case clipboardHistory
+        case vocabCard
         case toast
     }
 
@@ -36,6 +37,8 @@ final class FloatingGlassPanel: NSPanel {
     }
     var onLiveResizeWillStart: (() -> Void)?
     var onLiveResizeDidEnd: (() -> Void)?
+    var onResizeReset: (() -> Void)?
+    var onWindowDragStarted: (() -> Void)?
     weak var hostingView: NSView?
 
     static func expandedWindowRect(for cardRect: NSRect) -> NSRect {
@@ -119,7 +122,8 @@ final class FloatingGlassPanel: NSPanel {
 typealias OverlayPanel = FloatingGlassPanel
 
 /// Custom `NSHostingView` that makes the outer transparent shadow halo click-through
-/// and provides smooth edge/corner drag resizing directly on the visible glass bubble border
+/// and provides smooth edge/corner drag resizing directly along the visible continuous-rounded
+/// glass bubble contour (with native macOS resize cursors and double-click auto-size reset)
 /// without enabling AppKit's rectangular `.resizable` window chrome.
 @MainActor
 final class BubbleHostingView<Content: View>: NSHostingView<Content> {
@@ -131,28 +135,92 @@ final class BubbleHostingView<Content: View>: NSHostingView<Content> {
         case bottomRight
         case left
         case bottomLeft
+
+        var cursor: NSCursor {
+            if #available(macOS 15.0, *) {
+                switch self {
+                case .left:
+                    return NSCursor.frameResize(position: .left, directions: .all)
+                case .right:
+                    return NSCursor.frameResize(position: .right, directions: .all)
+                case .bottom:
+                    return NSCursor.frameResize(position: .bottom, directions: .all)
+                case .bottomLeft:
+                    return NSCursor.frameResize(position: .bottomLeft, directions: .all)
+                case .bottomRight:
+                    return NSCursor.frameResize(position: .bottomRight, directions: .all)
+                }
+            }
+            switch self {
+            case .left, .right:
+                return .resizeLeftRight
+            case .bottom, .bottomLeft, .bottomRight:
+                return .resizeUpDown
+            }
+        }
     }
 
     private var activeResizeEdge: ResizeEdge?
+    private var hoveredResizeEdge: ResizeEdge?
     private var initialMouseScreen: NSPoint = .zero
     private var initialCardFrame: NSRect = .zero
+    private var resizeTrackingArea: NSTrackingArea?
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let resizeTrackingArea {
+            removeTrackingArea(resizeTrackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        resizeTrackingArea = area
+    }
+
+    /// Signed distance from `p` to a rounded rectangle (`sdf == 0` lies directly on the curved corner/edge contour).
+    private static func signedDistanceToRoundedRect(_ p: NSPoint, rect: NSRect, radius: CGFloat) -> CGFloat {
+        let r = min(radius, min(rect.width, rect.height) * 0.5)
+        let halfW = rect.width * 0.5 - r
+        let halfH = rect.height * 0.5 - r
+        let dx = abs(p.x - rect.midX) - halfW
+        let dy = abs(p.y - rect.midY) - halfH
+        let outside = hypot(max(dx, 0), max(dy, 0))
+        let inside = min(max(dx, dy), 0)
+        return outside + inside - r
+    }
 
     private func detectResizeEdge(at pointInWindow: NSPoint) -> ResizeEdge? {
         guard let panel = ownerPanel, !panel.locksSizeToProgrammaticFrame else { return nil }
         let card = panel.visibleCardBoundsInWindow
-        let outer = card.insetBy(dx: -5, dy: -5)
-        let inner = card.insetBy(dx: 5, dy: 5)
-        guard outer.contains(pointInWindow), !inner.contains(pointInWindow) else { return nil }
+        guard card.width > 40, card.height > 40 else { return nil }
 
-        let nearLeft = abs(pointInWindow.x - card.minX) <= 8
-        let nearRight = abs(pointInWindow.x - card.maxX) <= 8
-        let nearBottom = abs(pointInWindow.y - card.minY) <= 8
+        let sdf = Self.signedDistanceToRoundedRect(pointInWindow, rect: card, radius: panel.cornerRadius)
+        // Allow grabbing within 6pt outside and 5pt inside the visible rounded contour (including curved corners!)
+        guard sdf >= -5.0, sdf <= 6.0 else { return nil }
 
-        if nearRight && nearBottom { return .bottomRight }
-        if nearLeft && nearBottom { return .bottomLeft }
-        if nearRight { return .right }
-        if nearLeft { return .left }
-        if nearBottom { return .bottom }
+        // Keep the top edge & top corners dedicated to drag-to-move so grabbing the header never resizes by mistake
+        let cornerSpan = max(panel.cornerRadius + 4, 24)
+        if pointInWindow.y > card.maxY - 14 {
+            return nil
+        }
+
+        let inBottomCornerBand = pointInWindow.y <= card.minY + cornerSpan
+        let inLeftCornerBand = pointInWindow.x <= card.minX + cornerSpan
+        let inRightCornerBand = pointInWindow.x >= card.maxX - cornerSpan
+
+        if inRightCornerBand && inBottomCornerBand { return .bottomRight }
+        if inLeftCornerBand && inBottomCornerBand { return .bottomLeft }
+        if pointInWindow.x >= card.maxX - 10 { return .right }
+        if pointInWindow.x <= card.minX + 10 { return .left }
+        if pointInWindow.y <= card.minY + 10 { return .bottom }
         return nil
     }
 
@@ -160,8 +228,9 @@ final class BubbleHostingView<Content: View>: NSHostingView<Content> {
         guard let panel = ownerPanel else { return super.hitTest(point) }
         let pointInWindow = superview?.convert(point, to: nil) ?? point
         let card = panel.visibleCardBoundsInWindow
-        let interactiveBounds = panel.locksSizeToProgrammaticFrame ? card : card.insetBy(dx: -5, dy: -5)
-        guard interactiveBounds.contains(pointInWindow) else {
+        let sdf = Self.signedDistanceToRoundedRect(pointInWindow, rect: card, radius: panel.cornerRadius)
+        let maxOutset: CGFloat = panel.locksSizeToProgrammaticFrame ? 0.5 : 6.0
+        guard sdf <= maxOutset else {
             return nil
         }
         if detectResizeEdge(at: pointInWindow) != nil {
@@ -170,13 +239,59 @@ final class BubbleHostingView<Content: View>: NSHostingView<Content> {
         return super.hitTest(point)
     }
 
+    private func updateResizeCursor(at pointInWindow: NSPoint) {
+        let next = activeResizeEdge ?? detectResizeEdge(at: pointInWindow)
+        if next != hoveredResizeEdge {
+            hoveredResizeEdge = next
+            if let next {
+                next.cursor.set()
+            } else {
+                NSCursor.arrow.set()
+            }
+        } else if let next {
+            next.cursor.set()
+        }
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        updateResizeCursor(at: event.locationInWindow)
+        if hoveredResizeEdge == nil {
+            super.mouseMoved(with: event)
+        }
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        if let edge = activeResizeEdge ?? detectResizeEdge(at: event.locationInWindow) {
+            hoveredResizeEdge = edge
+            edge.cursor.set()
+        } else {
+            super.cursorUpdate(with: event)
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if activeResizeEdge == nil, hoveredResizeEdge != nil {
+            hoveredResizeEdge = nil
+            NSCursor.arrow.set()
+        }
+        super.mouseExited(with: event)
+    }
+
+    func canResizeAtWindowPoint(_ pointInWindow: NSPoint) -> Bool {
+        detectResizeEdge(at: pointInWindow) != nil
+    }
+
     override func mouseDown(with event: NSEvent) {
         if let edge = detectResizeEdge(at: event.locationInWindow), let panel = ownerPanel {
             if event.clickCount == 2 {
-                panel.onLiveResizeDidEnd?()
+                activeResizeEdge = nil
+                hoveredResizeEdge = nil
+                NSCursor.arrow.set()
+                panel.onResizeReset?()
                 return
             }
             activeResizeEdge = edge
+            edge.cursor.set()
             initialMouseScreen = NSEvent.mouseLocation
             initialCardFrame = panel.cardFrame
             panel.onLiveResizeWillStart?()
@@ -190,6 +305,7 @@ final class BubbleHostingView<Content: View>: NSHostingView<Content> {
             super.mouseDragged(with: event)
             return
         }
+        edge.cursor.set()
         let now = NSEvent.mouseLocation
         let dx = now.x - initialMouseScreen.x
         let dy = now.y - initialMouseScreen.y
@@ -229,10 +345,93 @@ final class BubbleHostingView<Content: View>: NSHostingView<Content> {
     override func mouseUp(with event: NSEvent) {
         if activeResizeEdge != nil {
             activeResizeEdge = nil
+            updateResizeCursor(at: event.locationInWindow)
             ownerPanel?.onLiveResizeDidEnd?()
             return
         }
         super.mouseUp(with: event)
+    }
+}
+
+/// Native AppKit window-drag handle for SwiftUI floating panels.
+/// Directly tracks screen-space cursor deltas (`setFrameOrigin`) at 120Hz so dragging works
+/// smoothly on non-activating `.borderless` panels without stealing double-clicks.
+struct PanelDragHandle: NSViewRepresentable {
+    var onDoubleClick: (() -> Void)? = nil
+
+    func makeNSView(context: Context) -> PanelDragNSView {
+        let v = PanelDragNSView()
+        v.onDoubleClick = onDoubleClick
+        return v
+    }
+
+    func updateNSView(_ nsView: PanelDragNSView, context: Context) {
+        nsView.onDoubleClick = onDoubleClick
+    }
+}
+
+@MainActor
+final class PanelDragNSView: NSView {
+    var onDoubleClick: (() -> Void)?
+    private var initialMouseScreen: NSPoint = .zero
+    private var initialWindowOrigin: NSPoint = .zero
+    private var isTrackingDrag = false
+    private var didNotifyDragStart = false
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+
+    override var mouseDownCanMoveWindow: Bool {
+        true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2, let onDoubleClick {
+            isTrackingDrag = false
+            didNotifyDragStart = false
+            onDoubleClick()
+            return
+        }
+        guard let win = window else { return }
+        initialMouseScreen = NSEvent.mouseLocation
+        initialWindowOrigin = win.frame.origin
+        isTrackingDrag = true
+        didNotifyDragStart = false
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard isTrackingDrag, let win = window else { return }
+        let now = NSEvent.mouseLocation
+        let dx = now.x - initialMouseScreen.x
+        let dy = now.y - initialMouseScreen.y
+        if !didNotifyDragStart, hypot(dx, dy) >= 1.5 {
+            didNotifyDragStart = true
+            (win as? FloatingGlassPanel)?.onWindowDragStarted?()
+        }
+        win.setFrameOrigin(
+            NSPoint(
+                x: round(initialWindowOrigin.x + dx),
+                y: round(initialWindowOrigin.y + dy)
+            )
+        )
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        isTrackingDrag = false
+        didNotifyDragStart = false
+    }
+
+    func simulateDrag(delta: NSPoint) {
+        guard let win = window else { return }
+        let origin = win.frame.origin
+        (win as? FloatingGlassPanel)?.onWindowDragStarted?()
+        win.setFrameOrigin(
+            NSPoint(
+                x: round(origin.x + delta.x),
+                y: round(origin.y + delta.y)
+            )
+        )
     }
 }
 

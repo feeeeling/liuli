@@ -467,7 +467,7 @@ api.onCommand((command) => {
 function renderUpdater(status) {
   if (!status) return;
   latestUpdaterStatus = status;
-  $("update-state").textContent = status.message || `当前版本 v${status.currentVersion || "0.5.12"}`;
+  $("update-state").textContent = status.message || `当前版本 v${status.currentVersion || "0.5.13"}`;
   const working = ["checking", "downloading", "verifying", "ready-to-restart"].includes(status.phase);
   const canInstall = status.phase === "available" || (status.phase === "error" && Boolean(status.hasUpdate));
   $("check-update").disabled = working;

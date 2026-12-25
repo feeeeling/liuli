@@ -547,6 +547,84 @@ enum UISmokeVerifier {
             exit(1)
         }
 
+        // Verify dictionary hover card positioning (`VocabFloatingCardController.computeCardFrame`)
+        // anchors within 6pt of the hovered word instead of detaching 200pt below the parent panel,
+        // and flips cleanly above when near the bottom of the screen.
+        let screenVisible = NSRect(x: 0, y: 24, width: 1440, height: 876)
+        let wordMidScreen = NSRect(x: 345, y: 542, width: 58, height: 15)
+        let placedBelow = VocabFloatingCardController.computeCardFrame(
+            forWordScreenRect: wordMidScreen,
+            cardSize: NSSize(width: 280, height: 132),
+            visibleScreenFrame: screenVisible
+        )
+        let verticalGapBelow = wordMidScreen.minY - placedBelow.maxY
+        let horizontalOffset = abs(placedBelow.minX - (wordMidScreen.minX - 10))
+        guard abs(verticalGapBelow - 6) <= 1.5, horizontalOffset <= 1.5 else {
+            fputs("FAIL: Dictionary card did not anchor 6pt below hovered word (word=\(wordMidScreen), card=\(placedBelow))\n", stderr)
+            exit(1)
+        }
+        let wordNearBottom = NSRect(x: 345, y: 80, width: 58, height: 15)
+        let placedAbove = VocabFloatingCardController.computeCardFrame(
+            forWordScreenRect: wordNearBottom,
+            cardSize: NSSize(width: 280, height: 132),
+            visibleScreenFrame: screenVisible
+        )
+        guard abs(placedAbove.minY - (wordNearBottom.maxY + 6)) <= 1.5 else {
+            fputs("FAIL: Dictionary card did not flip 6pt above word near screen bottom (word=\(wordNearBottom), card=\(placedAbove))\n", stderr)
+            exit(1)
+        }
+
+        // Verify live panel drag-to-move handles AND curved-corner resize ring detection
+        let dragOverlay = overlayController
+        state.showPanel()
+        pump(0.05)
+        guard let liveOverlayPanel = dragOverlay.windowForTesting as? FloatingGlassPanel,
+              let bubbleHost = liveOverlayPanel.contentView as? BubbleHostingView<FloatingPanelSurface<OverlayRoot>>
+        else {
+            fputs("FAIL: OverlayPanel missing BubbleHostingView\n", stderr)
+            exit(1)
+        }
+        func findDragView(_ root: NSView?) -> PanelDragNSView? {
+            guard let root else { return nil }
+            if let d = root as? PanelDragNSView { return d }
+            for sub in root.subviews {
+                if let found = findDragView(sub) { return found }
+            }
+            return nil
+        }
+        guard let dragHandle = findDragView(bubbleHost), dragHandle.acceptsFirstMouse(for: nil) else {
+            fputs("FAIL: OverlayPanel missing first-mouse PanelDragNSView handle in header/chrome\n", stderr)
+            liveOverlayPanel.orderOut(nil)
+            exit(1)
+        }
+        let beforeMove = liveOverlayPanel.cardFrame
+        dragHandle.simulateDrag(delta: NSPoint(x: 42, y: -28))
+        let afterMove = liveOverlayPanel.cardFrame
+        guard abs((afterMove.origin.x - beforeMove.origin.x) - 42) <= 0.5,
+              abs((afterMove.origin.y - beforeMove.origin.y) + 28) <= 0.5,
+              afterMove.size == beforeMove.size
+        else {
+            fputs("FAIL: PanelDragNSView did not move cardFrame 1:1 (\(beforeMove) -> \(afterMove))\n", stderr)
+            liveOverlayPanel.orderOut(nil)
+            exit(1)
+        }
+        // Verify curved bottom-right 22pt corner arc point (~9.1pt inward along 45° diagonal) is inside resize ring,
+        // while top header edge is NOT hijacked by resize!
+        let cardInWin = liveOverlayPanel.visibleCardBoundsInWindow
+        let r = liveOverlayPanel.cornerRadius
+        let arcOffset = r * (1.0 - 0.70710678) // exact point on 45-degree corner arc
+        let bottomRightArcPoint = NSPoint(x: cardInWin.maxX - arcOffset, y: cardInWin.minY + arcOffset)
+        let topHeaderPoint = NSPoint(x: cardInWin.midX, y: cardInWin.maxY - 2)
+        guard bubbleHost.canResizeAtWindowPoint(bottomRightArcPoint),
+              !bubbleHost.canResizeAtWindowPoint(topHeaderPoint)
+        else {
+            fputs("FAIL: Curved bottom-right corner resize detection or top-header drag protection failed\n", stderr)
+            liveOverlayPanel.orderOut(nil)
+            exit(1)
+        }
+        state.hideIfAllowed(restoreFocus: false)
+        liveOverlayPanel.orderOut(nil)
+
         // Also verify FrostedPlateView and OpaquePlateView edge-to-edge fill never leak square borders into corners
         let edgeToEdgeFill = NSHostingView(
             rootView: FloatingPanelSurface(

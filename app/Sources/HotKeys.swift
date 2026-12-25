@@ -146,9 +146,12 @@ final class HotKeyManager {
             guard let self, self.state.isPanelVisible else { return event }
             if let win = event.window {
                 if let glass = win as? FloatingGlassPanel {
+                    if glass.kind == .vocabCard {
+                        return event
+                    }
                     if glass.kind != .translationOverlay {
                         self.state.hideIfAllowed(restoreFocus: false)
-                    } else if !glass.visibleCardBoundsInWindow.insetBy(dx: -5, dy: -5).contains(event.locationInWindow) {
+                    } else if !glass.visibleCardBoundsInWindow.insetBy(dx: -6, dy: -6).contains(event.locationInWindow) {
                         self.state.hideIfAllowed(restoreFocus: false)
                     }
                 } else {

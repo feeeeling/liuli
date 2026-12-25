@@ -144,6 +144,7 @@ final class OverlayPanelController {
     func hide(restoreFocus: Bool = true) {
         visibilityToken += 1
         let token = visibilityToken
+        VocabFloatingCardController.shared.dismiss()
         state.panelManualSize = nil
         state.lockedStreamPanelWidth = nil
         taskPeakHeight = 0
@@ -197,10 +198,17 @@ final class OverlayPanelController {
         self.hosting = hosting
         updateHostingSizing()
         panel.onLiveResizeWillStart = { [weak self] in
+            VocabFloatingCardController.shared.dismiss()
             self?.liveResizeStarted()
         }
         panel.onLiveResizeDidEnd = { [weak self] in
             self?.liveResizeEnded()
+        }
+        panel.onResizeReset = { [weak self] in
+            self?.state.resetPanelSize()
+        }
+        panel.onWindowDragStarted = {
+            VocabFloatingCardController.shared.dismiss()
         }
         return panel
     }
@@ -460,6 +468,15 @@ struct OverlayView: View {
             }
         }
         .padding(LiuliTheme.panelPadding)
+        .overlay(alignment: .top) {
+            // Top 16pt padding strip above header is also a native window-drag zone
+            PanelDragHandle {
+                if state.panelManualSize != nil {
+                    state.resetPanelSize()
+                }
+            }
+            .frame(height: LiuliTheme.panelPadding)
+        }
         .frame(
             minWidth: LiuliTheme.minPanelWidth,
             maxWidth: fillsWindow ? .infinity : state.preferredAutoPanelWidth,
@@ -612,11 +629,20 @@ struct OverlayView: View {
         HStack(spacing: 8) {
             if let badge = state.activeContextBadge {
                 HStack(spacing: 4) {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 9, weight: .semibold))
-                    Text(badge)
-                        .font(.system(size: 10, weight: .medium))
-                        .lineLimit(1)
+                    HStack(spacing: 4) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 9, weight: .semibold))
+                        Text(badge)
+                            .font(.system(size: 10, weight: .medium))
+                            .lineLimit(1)
+                    }
+                    .overlay {
+                        PanelDragHandle {
+                            if state.panelManualSize != nil {
+                                state.resetPanelSize()
+                            }
+                        }
+                    }
                     Button {
                         state.dismissCurrentContext()
                     } label: {
@@ -633,7 +659,13 @@ struct OverlayView: View {
                     Capsule().fill(Color.primary.opacity(0.06))
                 )
             }
-            Spacer(minLength: 0)
+            PanelDragHandle {
+                if state.panelManualSize != nil {
+                    state.resetPanelSize()
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .help(state.panelManualSize != nil ? "拖拽移动面板 · 双击恢复智能尺寸" : "拖拽移动面板")
             IconButton(
                 systemName: state.isPinned ? "pin.fill" : "pin",
                 help: "钉住面板",
@@ -647,13 +679,6 @@ struct OverlayView: View {
             }
         }
         .frame(height: 22)
-        .contentShape(Rectangle())
-        .onTapGesture(count: 2) {
-            if state.panelManualSize != nil {
-                state.resetPanelSize()
-            }
-        }
-        .help(state.panelManualSize != nil ? "双击顶栏恢复智能面板尺寸" : "")
     }
 
     private func sectionTitle(
@@ -716,7 +741,8 @@ struct OverlayView: View {
                     action: wikiCapture
                 )
             }
-            Spacer(minLength: 0)
+            PanelDragHandle()
+                .frame(maxWidth: .infinity, minHeight: 16, maxHeight: 18)
             if let submitAction {
                 Button(action: submitAction) {
                     Image(systemName: "arrow.up.circle.fill")
@@ -1087,7 +1113,8 @@ struct OverlayView: View {
 
     private var footer: some View {
         HStack(spacing: 8) {
-            Spacer()
+            PanelDragHandle()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             if state.isStreaming {
                 ProgressView()
                     .controlSize(.small)

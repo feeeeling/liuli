@@ -221,6 +221,9 @@ private struct ClipboardHistoryView: View {
                     .foregroundStyle(.tertiary)
             }
             .padding(16)
+            .overlay(alignment: .top) {
+                PanelDragHandle().frame(height: 14)
+            }
             Divider().opacity(0.35).padding(.horizontal, 12)
             if history.records.isEmpty {
                 Text(history.query.isEmpty ? "复制文字或图片后，会出现在这里" : "没有匹配的记录")
